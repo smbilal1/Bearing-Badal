@@ -1,0 +1,96 @@
+# Tool configuration only. Dependencies live in requirements*.txt.
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+ignore = ["B008"]  # FastAPI Depends(...) in argument defaults
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S107"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["migrations/"]
+
+[[tool.mypy.overrides]]
+module = ["asgi_lifespan.*", "openpyxl.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs TEST_DATABASE_URL (a separate Neon branch); skipped when unset",
+]
+
+# Architecture guardrails (ARCHITECTURE.md §3, §6). Run with `lint-imports`.
+[tool.importlinter]
+root_package = "app"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "modules contain business logic only: no HTTP, no entry points, no wiring"
+type = "forbidden"
+source_modules = ["app.modules"]
+forbidden_modules = [
+    "fastapi",
+    "starlette",
+    "app.api",
+    "app.workers",
+    "app.container",
+    "app.main",
+]
+
+[[tool.importlinter.contracts]]
+name = "integrations are edges: they do not depend on entry points"
+type = "forbidden"
+source_modules = ["app.integrations"]
+forbidden_modules = ["app.api", "app.workers", "app.container", "app.main"]
+
+[[tool.importlinter.contracts]]
+name = "core and db are the bottom layer"
+type = "forbidden"
+source_modules = ["app.core", "app.db"]
+forbidden_modules = [
+    "app.modules",
+    "app.integrations",
+    "app.api",
+    "app.workers",
+    "app.container",
+    "app.main",
+]
+
+# BR-1: only admin code, the import service, and later AvailabilityService and QuoteService
+# may touch stock. Direct imports only (allow_indirect_imports): every route reaches every
+# service through app.container, so indirect chains say nothing about who reads stock.
+[[tool.importlinter.contracts]]
+name = "customer-facing code never imports stock or admin catalog code (BR-1)"
+type = "forbidden"
+source_modules = [
+    "app.modules.catalog.repository",
+    "app.modules.catalog.schemas",
+    "app.modules.catalog.normalize",
+    "app.modules.auth",
+    "app.modules.customers",
+    "app.modules.suppliers",
+    "app.modules.notifications",
+    "app.modules.whatsapp",
+    "app.api.v1.customer",
+    "app.api.v1.public",
+    "app.api.v1.webhooks",
+]
+forbidden_modules = [
+    "app.modules.catalog.stock_models",
+    "app.modules.catalog.admin_repository",
+    "app.modules.catalog.admin_service",
+    "app.modules.catalog.admin_schemas",
+    "app.modules.catalog.import_service",
+]
+allow_indirect_imports = true

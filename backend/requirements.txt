@@ -1,0 +1,32 @@
+# Runtime dependencies (Python 3.12+)
+
+# Web framework / server
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.32,<1.0
+gunicorn>=23.0,<24.0; sys_platform != "win32"   # prod process manager (Linux only)
+python-multipart>=0.0.20          # file uploads (catalog import)
+
+# Database (async SQLAlchemy + asyncpg on Neon Postgres)
+sqlalchemy[asyncio]>=2.0.36,<2.1
+asyncpg>=0.30,<1.0
+alembic>=1.14,<2.0
+
+# Validation / settings
+pydantic[email]>=2.10,<3.0
+pydantic-settings>=2.7,<3.0
+
+# Security
+argon2-cffi>=23.1,<26.0           # password hashing (FR-AUTH-6)
+
+# IDs
+uuid-utils>=0.10,<1.0             # UUIDv7 primary keys (stdlib uuid7 needs Python 3.14)
+
+# Outbound HTTP (email provider, WhatsApp Cloud API)
+httpx>=0.28,<1.0
+
+# Catalog import (CSV is stdlib; Excel needs openpyxl)
+openpyxl>=3.1,<4.0
+
+# Logging / observability
+structlog>=24.4
+sentry-sdk[fastapi]>=2.19,<3.0

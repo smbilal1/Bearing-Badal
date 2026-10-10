@@ -1,0 +1,11 @@
+# Development and test dependencies
+-r requirements.txt
+
+pytest>=8.3,<9.0
+pytest-asyncio>=0.24,<1.0
+pytest-cov>=6.0,<7.0
+asgi-lifespan>=2.1,<3.0           # run app lifespan in tests with httpx.AsyncClient
+
+ruff>=0.8
+mypy>=1.13
+import-linter>=2.1,<3.0           # layer and OptionStock import contracts
