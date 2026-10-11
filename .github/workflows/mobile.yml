@@ -1,0 +1,33 @@
+name: mobile
+
+on:
+  push:
+    branches: [main]
+    paths: ["Bearing-Badal-App/**", ".github/workflows/mobile.yml"]
+  pull_request:
+    paths: ["Bearing-Badal-App/**", ".github/workflows/mobile.yml"]
+
+defaults:
+  run:
+    working-directory: Bearing-Badal-App
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    env:
+      CI: "1"
+      APP_ENV: development
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: Bearing-Badal-App/.nvmrc
+          cache: npm
+          cache-dependency-path: Bearing-Badal-App/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run check:dependencies
+      - run: npx --yes expo-doctor
+      - run: npm run export:android
+      - run: npm run export:ios

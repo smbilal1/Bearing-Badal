@@ -4,7 +4,7 @@
 |---|---|
 | Version | 0.1 (draft for review) |
 | Source | *Bearings Platform Product Overview* (31 Aug 2026) |
-| Status | Tech stack for frontend and mobile **not finalised**; backend and DB decided |
+| Status | Mobile stack selected: **Expo/React Native** ([ADR 0001](adr/0001-mobile-expo-stack.md)); frontend pending; backend and DB decided |
 
 Architecture and design patterns: see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -40,13 +40,13 @@ Out of scope for v1: online payment/checkout, AI/free-text chatbot, supplier log
 bearings-platform/
 ├── backend/     FastAPI service (API, WhatsApp webhook, email, jobs)
 ├── frontend/    Admin web panel now; public website later (stack TBD)
-├── mobile/      Customer app, Android + iOS (stack TBD)
+├── Bearing-Badal-App/      Customer app, Android + iOS (stack TBD)
 ├── docs/        Requirements, ADRs, API notes
 └── README.md
 ```
 
 - **R-REPO-1 (M)** One git repo, one top-level folder per deliverable; each folder independently buildable, testable and deployable.
-- **R-REPO-2 (M)** No code imports across `backend/`, `frontend/`, `mobile/`. The only shared contract is the API's OpenAPI schema.
+- **R-REPO-2 (M)** No code imports across `backend/`, `frontend/`, `Bearing-Badal-App/`. The only shared contract is the API's OpenAPI schema.
 - **R-REPO-3 (S)** Frontend and mobile generate typed API clients from the backend's `openapi.json` (generator depends on chosen stack).
 - **R-REPO-4 (S)** Path-filtered CI so a change in one folder only runs that folder's pipeline.
 
@@ -66,7 +66,11 @@ bearings-platform/
 - **NFR-B7 (S)** Versioned API (`/api/v1`), OpenAPI docs enabled in non-prod only.
 - **NFR-B8 (M)** Automated tests (pytest + async test client) including DB integration tests against a Neon branch or local Postgres.
 
-### 3.3 Frontend & Mobile (not finalised)
+### 3.3 Frontend & Mobile
+
+Mobile selection: Expo/React Native with strict TypeScript; see [ADR 0001](adr/0001-mobile-expo-stack.md)
+for versions and reliability/size decisions, and [MOBILE_PLAN.md](MOBILE_PLAN.md) for delivery.
+Frontend selection remains pending. The table below records the original selection criteria.
 
 Selection criteria for the pending decision (record outcome as an ADR in `docs/adr/`):
 

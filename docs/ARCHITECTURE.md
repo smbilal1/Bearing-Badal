@@ -2,7 +2,7 @@
 
 Companion to [REQUIREMENTS.md](REQUIREMENTS.md). Requirement IDs (FR-, NFR-, BR-) are referenced where relevant.
 
-Status: v0.1 draft. Backend and DB are decided; frontend and mobile stacks are pending (record in `docs/adr/`).
+Status: v0.1 draft. Backend and DB are decided; mobile uses Expo/React Native ([ADR 0001](adr/0001-mobile-expo-stack.md)). Frontend stack remains pending.
 
 ---
 
@@ -202,7 +202,7 @@ bearings-platform/
 │       ├── integration/              # real Postgres (Neon branch or local)
 │       └── contract/                 # e.g. "no stock field in customer schemas"
 ├── frontend/                         # stack TBD: admin panel, later public site
-└── mobile/                           # stack TBD: Android + iOS customer app
+└── Bearing-Badal-App/                           # stack TBD: Android + iOS customer app
 ```
 
 **Boundary rule:** `modules/` knows nothing about HTTP, WhatsApp payloads or email providers. `api/` and `integrations/` are thin edges around it.
@@ -245,5 +245,5 @@ bearings-platform/
 
 1. Background execution for WhatsApp processing: FastAPI `BackgroundTasks` (simple, in-process) vs. the DB-backed worker (more reliable). **Recommended:** persist inbound message first, process in worker.
 2. ~~Auth token format~~ **Decided (B2):** opaque access tokens (15 min) + rotating refresh tokens, both stored as HMAC hashes in `auth_sessions` and checked on every request. See DATABASE.md §3.1.
-3. Frontend and mobile stacks (ADR pending).
+3. Mobile: **selected Expo/React Native** ([ADR 0001](adr/0001-mobile-expo-stack.md), [delivery plan](MOBILE_PLAN.md)). Frontend stack remains pending.
 4. Hosting target and region (co-locate with the Neon region).
