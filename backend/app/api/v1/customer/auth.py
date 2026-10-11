@@ -15,9 +15,7 @@ async def login(
     auth: AuthService = Depends(get_auth_service),
     client_ip: str = Depends(get_client_ip),
 ) -> TokenPairOut:
-    issued = await auth.login_customer(
-        body.username, body.password, client_ip=client_ip, device_label=body.device_label
-    )
+    issued = await auth.login_customer(body.username, body.password, client_ip=client_ip)
     return TokenPairOut.from_issued(issued)
 
 
@@ -34,7 +32,6 @@ async def set_password(
         body.setup_code,
         body.new_password,
         client_ip=client_ip,
-        device_label=body.device_label,
     )
     return TokenPairOut.from_issued(issued)
 

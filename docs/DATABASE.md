@@ -107,7 +107,7 @@ Types: `uuid`, `text`, `int`, `bool`, `timestamptz`, `jsonb`. `citext` = case-in
 | access_token_hash | text, **unique**, not null | HMAC-SHA256(pepper, token); never the token itself |
 | access_expires_at | timestamptz, not null | default 15 minutes |
 | refresh_token_hash | text, **unique**, not null | HMAC-SHA256(pepper, token) |
-| device_label | text | "Pixel 8", "iPhone 15" |
+| device_label | text | e.g. "Pixel 8". Not set at present: the API no longer accepts it (kept for a possible "signed-in devices" view) |
 | created_at, last_used_at | timestamptz | |
 | expires_at | timestamptz, not null | refresh expiry, sliding: customers 90 days, admins 12 hours |
 | revoked_at | timestamptz | set on logout / admin revoke (FR-AUTH-4) |
@@ -319,7 +319,7 @@ Index: `(status, received_at)` for the worker; `(phone_e164, received_at)`.
 | snapshot | jsonb | ids the apply created, and previous values of the rows it changed (option part no / active, stock, bearing description), to allow revert |
 | created_at / applied_at / reverted_at | timestamptz | |
 
-Import rules: brands and suppliers must already exist (a row naming an unknown one is an error, so no supplier is created without notification emails). Revert deletes the rows the import created (so re-importing the same file works like the first time); if anything references them by then (from B4: a quote), it deactivates them instead. Only the most recent applied import can be reverted. Apply and revert take a transaction-scoped advisory lock (`pg_advisory_xact_lock`, safe behind PgBouncer) so imports never interleave.
+Import rules: brands and suppliers must already exist (a row naming an unknown one is an error, so no supplier is created without notification emails). Revert deletes the rows the import created (so re-importing the same file works like the first time); if anything references them by then (from B4: a quote or an availability check), it deactivates them instead. Only the most recent applied import can be reverted. Apply and revert take a transaction-scoped advisory lock (`pg_advisory_xact_lock`, safe behind PgBouncer) so imports never interleave.
 
 **`audit_log`** (FR-ADM-6)
 

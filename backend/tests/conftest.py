@@ -36,7 +36,9 @@ def settings_factory() -> Callable[..., Settings]:
 async def start_client(
     app: FastAPI, *, raise_app_exceptions: bool = True
 ) -> AsyncIterator[httpx.AsyncClient]:
-    async with LifespanManager(app) as manager:
+    # Startup waits for the database; a Neon branch waking from scale-to-zero in a far region
+    # needs more than asgi-lifespan's default 5 seconds.
+    async with LifespanManager(app, startup_timeout=60) as manager:
         transport = httpx.ASGITransport(app=manager.app, raise_app_exceptions=raise_app_exceptions)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield client

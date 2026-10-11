@@ -11,14 +11,12 @@ from app.modules.auth.service import IssuedTokens
 class CustomerLoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
-    device_label: str | None = Field(default=None, max_length=100, examples=["Pixel 8"])
 
 
 class SetPasswordIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     setup_code: str = Field(min_length=1, max_length=32, examples=["K7QM-3XPA-W9TD"])
     new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
-    device_label: str | None = Field(default=None, max_length=100)
 
 
 class AdminLoginIn(BaseModel):

@@ -11,6 +11,8 @@ from functools import lru_cache
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.integrations.email.base import EmailSender
+from app.integrations.email.fake import FakeEmailSender
 from app.modules.app_config.repository import AppSettingRepository
 from app.modules.app_config.service import AppConfigService
 from app.modules.auth.admin_service import AdminAccountService
@@ -18,13 +20,21 @@ from app.modules.auth.passwords import PasswordHasher
 from app.modules.auth.repository import AdminRepository, AuthSessionRepository
 from app.modules.auth.service import AuthPolicy, AuthService
 from app.modules.auth.tokens import TokenHasher
+from app.modules.availability.repository import AvailabilityRepository
+from app.modules.availability.service import AvailabilityPolicy, AvailabilityService
 from app.modules.catalog.admin_repository import CatalogAdminRepository
 from app.modules.catalog.admin_service import CatalogAdminService
 from app.modules.catalog.import_service import CatalogImportService
 from app.modules.catalog.repository import CatalogRepository
+from app.modules.catalog.service import CatalogService
 from app.modules.customers.admin_service import CustomerAdminService
 from app.modules.customers.repository import CustomerPhoneRepository, CustomerRepository
 from app.modules.customers.service import CustomerService
+from app.modules.notifications.repository import OutboxRepository
+from app.modules.notifications.service import OutboxDispatcher, OutboxPolicy
+from app.modules.quotes.admin_service import QuoteAdminService
+from app.modules.quotes.repository import QuoteRepository
+from app.modules.quotes.service import QuoteNotificationConfig, QuoteService
 from app.modules.rate_limit.repository import RateLimitRepository
 from app.modules.rate_limit.service import RateLimiter
 from app.modules.suppliers.admin_service import SupplierAdminService
@@ -99,4 +109,62 @@ def build_catalog_admin_service(session: AsyncSession) -> CatalogAdminService:
 def build_catalog_import_service(session: AsyncSession) -> CatalogImportService:
     return CatalogImportService(
         uow=session, admin=CatalogAdminRepository(session), suppliers=SupplierRepository(session)
+    )
+
+
+def build_catalog_service(session: AsyncSession) -> CatalogService:
+    return CatalogService(catalog=CatalogRepository(session))
+
+
+def build_availability_service(session: AsyncSession, settings: Settings) -> AvailabilityService:
+    return AvailabilityService(
+        uow=session,
+        catalog=CatalogRepository(session),
+        availability=AvailabilityRepository(session),
+        limiter=build_rate_limiter(session),
+        policy=AvailabilityPolicy.from_settings(settings),
+    )
+
+
+def build_quote_service(session: AsyncSession, settings: Settings) -> QuoteService:
+    inbox = settings.business_inbox_email.strip()
+    return QuoteService(
+        uow=session,
+        quotes=QuoteRepository(session),
+        availability=build_availability_service(session, settings),
+        customers=CustomerRepository(session),
+        supplier_emails=SupplierEmailRepository(session),
+        outbox=OutboxRepository(session),
+        notifications=QuoteNotificationConfig(
+            business_inbox=[inbox] if inbox else [], timezone=settings.business_timezone
+        ),
+    )
+
+
+def build_quote_admin_service(session: AsyncSession) -> QuoteAdminService:
+    return QuoteAdminService(
+        uow=session, quotes=QuoteRepository(session), outbox=OutboxRepository(session)
+    )
+
+
+def build_email_sender(settings: Settings) -> EmailSender:
+    """One sender per worker process, chosen by settings.email_provider."""
+    if settings.email_provider == "fake":
+        if settings.is_prod:
+            raise RuntimeError(
+                "EMAIL_PROVIDER=fake is not allowed in prod: emails would be marked sent "
+                "without being sent. Configure a real provider."
+            )
+        return FakeEmailSender()
+    raise RuntimeError(f"Unknown EMAIL_PROVIDER: {settings.email_provider}")
+
+
+def build_outbox_dispatcher(
+    session: AsyncSession, settings: Settings, email: EmailSender
+) -> OutboxDispatcher:
+    return OutboxDispatcher(
+        uow=session,
+        outbox=OutboxRepository(session),
+        email=email,
+        policy=OutboxPolicy.from_settings(settings),
     )

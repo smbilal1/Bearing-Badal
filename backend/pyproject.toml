@@ -67,8 +67,9 @@ forbidden_modules = [
     "app.main",
 ]
 
-# BR-1: only admin code, the import service, and later AvailabilityService and QuoteService
-# may touch stock. Direct imports only (allow_indirect_imports): every route reaches every
+# BR-1: only admin code, the import service and app.modules.availability may touch stock.
+# QuoteService re-checks through AvailabilityService, so app.modules.quotes needs no access.
+# Direct imports only (allow_indirect_imports): every route reaches every
 # service through app.container, so indirect chains say nothing about who reads stock.
 [[tool.importlinter.contracts]]
 name = "customer-facing code never imports stock or admin catalog code (BR-1)"
@@ -77,6 +78,9 @@ source_modules = [
     "app.modules.catalog.repository",
     "app.modules.catalog.schemas",
     "app.modules.catalog.normalize",
+    "app.modules.catalog.service",
+    "app.modules.availability.schemas",
+    "app.modules.quotes",
     "app.modules.auth",
     "app.modules.customers",
     "app.modules.suppliers",

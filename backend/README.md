@@ -52,7 +52,7 @@ python -m app.cli create-admin --email staff@example.com --name "Staff" --role s
 ```
 
 `admin` can manage customers, the catalog, stock, imports and settings; `staff` can view
-customers and the catalog but not change them.
+customers and the catalog but not change them. Both can manage quote requests.
 
 ## Catalog (admin API)
 
@@ -79,6 +79,46 @@ otherwise the option, and if needed the bearing, is created.
 
 > The bearing-number normalisation (`app/modules/catalog/normalize.py`) is provisional until
 > it is checked against a real catalog export.
+
+## Customer API (mobile app)
+
+All under `/api/v1/customer`, with the customer's bearer token. Stock is never returned (BR-1).
+
+| Endpoint | Notes |
+|---|---|
+| `GET bearings?q=&brand_id=&supplier_id=&offset=&limit=` | `{items, total}`; each bearing lists its active options. Offset paging, `limit` ≤ 50 |
+| `GET bearings/{id}` | 404 `bearing_not_found` if hidden |
+| `POST availability` `{option_id, quantity}` | `{"available": true\|false}`, same shape either way. `quantity` must be a JSON integer, 1 to 100,000 |
+| `POST quotes` `{option_id, quantity, note?}` | **Requires `Idempotency-Key`** (a new UUID per tap; reuse it on retry). 201 new, 200 replay of the same key, 409 `idempotency_key_reused` if the key was used for a different option/quantity |
+| `GET quotes?status=&offset=&limit=` | own quotes, newest first |
+| `GET quotes/{id}` | 404 for any quote that is not the caller's |
+
+- The server re-checks availability when a quote is created. Not available is not an error:
+  the quote is created with `is_backorder: true` (longer lead time, Q2).
+- **Check budget (FR-AV-4):** per customer, 10 checks per option per day and 200 per day
+  overall (`AVAILABILITY_*` settings). A quote's re-check counts too. Over the budget:
+  429 `availability_limit_reached`.
+- Errors: `option_not_found` (404, also for inactive options), `invalid_quantity` (422).
+
+## Quotes (admin API)
+
+Under `/api/v1/admin/quotes`: list with `status`, `customer_id`, `supplier_id`, `channel`,
+`created_from`/`created_to` and `q` (reference, bearing number or company); `GET {id}` (with
+status history and email delivery status); `POST {id}/status` `{status, note?}`;
+`GET {id}/emails`. Allowed: `requested → quoted → closed`, and `cancelled` from either open
+state.
+
+## Emails and the outbox worker
+
+Each quote queues two emails in the `outbox` table in the same transaction: one to
+`BUSINESS_INBOX_EMAIL`, one To/Cc the supplier's active addresses. The worker
+(`python -m app.workers.outbox_worker`) sends them and retries with backoff (30 s doubling,
+capped at 1 h, `OUTBOX_MAX_ATTEMPTS` tries). If there is no recipient (no inbox configured, or
+a supplier without an active address) the row is stored as `failed` with the reason, visible
+under `GET /api/v1/admin/quotes/{id}/emails`; the quote itself is never lost.
+
+> Only `EMAIL_PROVIDER=fake` exists until a provider is chosen (FR-MAIL-3). It logs instead of
+> sending, and the worker refuses to start with it when `ENV=prod`.
 
 ## Auth contract for client apps
 

@@ -11,11 +11,13 @@ import time
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import container
 from app.core.clock import utcnow
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.engine import create_engine, wait_for_db
 from app.db.session import create_sessionmaker
+from app.integrations.email.base import EmailSender
 from app.modules.rate_limit.repository import RateLimitRepository
 
 log = get_logger(__name__)
@@ -31,8 +33,31 @@ async def housekeeping(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         log.warning("housekeeping.failed", error=type(exc).__name__)
 
 
+async def dispatch_emails(
+    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, email: EmailSender
+) -> int:
+    """Sends one batch; returns how many rows were claimed (a full batch means: go again)."""
+    try:
+        async with sessionmaker() as session:
+            dispatcher = container.build_outbox_dispatcher(session, settings, email)
+            result = await dispatcher.dispatch_email_batch()
+        if result.claimed:
+            log.info(
+                "outbox.batch",
+                claimed=result.claimed,
+                sent=result.sent,
+                retried=result.retried,
+                failed=len(result.failed),
+            )
+        return result.claimed
+    except Exception as exc:  # keep the worker alive; leases make a retry safe
+        log.warning("outbox.batch_failed", error=type(exc).__name__)
+        return 0
+
+
 async def run(stop: asyncio.Event) -> None:
     settings = get_settings()
+    email = container.build_email_sender(settings)  # fails fast on a bad provider config
     engine = create_engine(
         settings.database_url.get_secret_value(),
         pool_size=2,
@@ -52,6 +77,9 @@ async def run(stop: asyncio.Event) -> None:
             if time.monotonic() >= next_housekeeping:
                 await housekeeping(sessionmaker)
                 next_housekeeping = time.monotonic() + settings.housekeeping_interval_seconds
+            claimed = await dispatch_emails(sessionmaker, settings, email)
+            if claimed >= settings.outbox_batch_size:
+                continue  # more may be due: no pause
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=settings.outbox_poll_interval_seconds)
     finally:

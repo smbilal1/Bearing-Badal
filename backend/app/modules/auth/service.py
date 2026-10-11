@@ -49,7 +49,6 @@ TOO_MANY_ATTEMPTS = "Too many failed attempts. Please try again later."
 ACCOUNT_DISABLED = "This account is disabled. Please contact us."
 
 LAST_USED_RESOLUTION = timedelta(minutes=5)
-MAX_DEVICE_LABEL_LENGTH = 100
 
 
 @dataclass(frozen=True)
@@ -138,9 +137,7 @@ class AuthService:
 
     # --- Customers -------------------------------------------------------------------------
 
-    async def login_customer(
-        self, username: str, password: str, *, client_ip: str, device_label: str | None = None
-    ) -> IssuedTokens:
+    async def login_customer(self, username: str, password: str, *, client_ip: str) -> IssuedTokens:
         subject = f"customer:{username.strip().lower()}"
         await self._ensure_not_locked(subject, client_ip)
 
@@ -155,7 +152,7 @@ class AuthService:
         await self.limiter.reset(self._user_key(subject))
         if hashed is not None and self.passwords.needs_rehash(hashed):
             customer.password_hash = await self.passwords.hash(password)
-        issued, _ = await self._start_session(customer_id=customer.id, device_label=device_label)
+        issued, _ = await self._start_session(customer_id=customer.id)
         await self.uow.commit()
         return issued
 
@@ -166,7 +163,6 @@ class AuthService:
         new_password: str,
         *,
         client_ip: str,
-        device_label: str | None = None,
     ) -> IssuedTokens:
         """First login (and after an admin reset): exchange the one-time setup code for a
         password of the customer's choosing. Rate-limited exactly like login."""
@@ -195,7 +191,7 @@ class AuthService:
         customer.setup_code_hash = None
         customer.setup_code_expires_at = None
         await self.limiter.reset(self._user_key(subject))
-        issued, _ = await self._start_session(customer_id=customer.id, device_label=device_label)
+        issued, _ = await self._start_session(customer_id=customer.id)
         await self.uow.commit()
         return issued
 
@@ -212,9 +208,7 @@ class AuthService:
 
     # --- Admins ----------------------------------------------------------------------------
 
-    async def login_admin(
-        self, email: str, password: str, *, client_ip: str, device_label: str | None = None
-    ) -> IssuedTokens:
+    async def login_admin(self, email: str, password: str, *, client_ip: str) -> IssuedTokens:
         subject = f"admin:{email.strip().lower()}"
         await self._ensure_not_locked(subject, client_ip)
 
@@ -230,7 +224,7 @@ class AuthService:
         if hashed is not None and self.passwords.needs_rehash(hashed):
             admin.password_hash = await self.passwords.hash(password)
         admin.last_login_at = self.clock()
-        issued, _ = await self._start_session(admin_id=admin.id, device_label=device_label)
+        issued, _ = await self._start_session(admin_id=admin.id)
         await self.uow.commit()
         return issued
 
@@ -281,7 +275,6 @@ class AuthService:
             customer_id=current.customer_id,
             admin_id=current.admin_id,
             family_id=current.family_id,
-            device_label=current.device_label,
         )
         current.revoked_at = now
         current.replaced_by_id = replacement.id
@@ -333,7 +326,6 @@ class AuthService:
         customer_id: uuid.UUID | None = None,
         admin_id: uuid.UUID | None = None,
         family_id: uuid.UUID | None = None,
-        device_label: str | None = None,
     ) -> tuple[IssuedTokens, AuthSession]:
         now = self.clock()
         refresh_ttl = (
@@ -349,7 +341,6 @@ class AuthService:
             access_expires_at=now + self.policy.access_ttl,
             refresh_token_hash=self.tokens.hash(refresh_token),
             expires_at=now + refresh_ttl,
-            device_label=(device_label or None) and device_label[:MAX_DEVICE_LABEL_LENGTH],
             created_at=now,
         )
         await self.sessions.add(auth_session)

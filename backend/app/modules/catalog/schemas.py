@@ -54,3 +54,8 @@ class BearingCustomerOut(BaseModel):
             description=bearing.description,
             options=[BearingOptionCustomerOut.from_row(o) for o in options],
         )
+
+
+class BearingListCustomerOut(BaseModel):
+    items: list[BearingCustomerOut]
+    total: int

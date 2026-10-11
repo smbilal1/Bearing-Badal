@@ -158,19 +158,28 @@ async def test_import_apply_and_revert_on_postgres(db: AsyncSession) -> None:
 
 
 async def _seed_large_catalog(db: AsyncSession, ids: dict[str, Any], count: int) -> None:
-    """~count bearings with one option each, inserted in SQL for speed."""
+    """~count bearings with one option each, inserted in SQL for speed, plus 'B012340' as a
+    known search target.
+
+    Numbers are varied (md5-derived prefixes), like a real catalog. Near-identical synthetic
+    numbers ('B000001', 'B000002', ...) share most trigrams, which makes the planner's choice
+    between the trigram index and a sequential scan a coin toss and the plan assertions flaky.
+    """
     await db.execute(
         text(
             "INSERT INTO bearings (number, number_normalized) "
-            "SELECT 'B' || g, 'B' || lpad(g::text, 6, '0') FROM generate_series(1, :n) g"
+            "SELECT n, n FROM ("
+            "  SELECT upper(substr(md5(g::text), 1, 4)) || lpad(g::text, 5, '0') AS n"
+            "  FROM generate_series(1, :n) g"
+            ") x UNION ALL SELECT 'B012340', 'B012340'"
         ),
         {"n": count},
     )
     await db.execute(
         text(
             "INSERT INTO bearing_options (bearing_id, brand_id, supplier_id) "
-            "SELECT id, CAST(:brand AS uuid), CAST(:supplier AS uuid) FROM bearings "
-            "WHERE number_normalized LIKE 'B%'"
+            "SELECT b.id, CAST(:brand AS uuid), CAST(:supplier AS uuid) FROM bearings b "
+            "WHERE NOT EXISTS (SELECT 1 FROM bearing_options o WHERE o.bearing_id = b.id)"
         ),
         {"brand": ids["skf"].id, "supplier": ids["kbh"].id},
     )

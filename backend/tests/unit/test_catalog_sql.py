@@ -75,7 +75,7 @@ async def test_customer_search_shape(session: RecordingSession) -> None:
         assert "bearing_options.is_active IS true" in sql
         assert "option_stock" not in sql
     assert "similarity(bearings.number_normalized" in search_sql
-    # exact > prefix > similarity, then a stable key ending in id (cursor pagination in B4)
+    # exact > prefix > similarity, then a stable key ending in id (stable offset paging)
     assert re.search(
         r"ORDER BY CASE .* DESC, bearings\.number_normalized, bearings\.id\s+LIMIT",
         search_sql,

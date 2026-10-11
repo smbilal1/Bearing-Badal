@@ -2,7 +2,7 @@
 
 Companion to [REQUIREMENTS.md](REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [DATABASE.md](DATABASE.md).
 Status: v0.1 draft. Scope: `backend/` only.
-Progress: **B1 done, B2 done, B3 built** (integration tests for B2 and B3 pending a Neon test branch; B3's "done when" also needs a real catalog file to settle the bearing-number normaliser; see backend/README.md).
+Progress: **B1 done, B2 done, B3 built, B4 built** (integration tests for B2–B4 pending a Neon test branch; B3's "done when" also needs a real catalog file to settle the bearing-number normaliser; B4 sends email through the fake provider until FR-MAIL-3's provider is chosen; see backend/README.md).
 
 Each phase ships something that runs and is tested on its own. **Every Must (M) requirement is built in the phase that introduces the feature it protects**: rate limits with their endpoints, admin quote management with quotes. Hardening holds only Should/Could items and launch checks.
 
@@ -121,7 +121,7 @@ Work is not blocked: each item has a default that the plan assumes until you dec
 - `modules/notifications` + `workers/outbox_worker.py`: lease-based claim (`SKIP LOCKED` + `locked_until`), send outside the transaction, backoff, `failed` after max attempts. `integrations/email`: `EmailSender` interface, `FakeEmailSender`, and the chosen provider. Email templates (internal + supplier) with no stock and no other customers' data (FR-MAIL-2).
 - Customer quote history scoped by `customer_id` in the repository (BR-5).
 
-**Endpoints:** `GET /customer/bearings?q=&brand=&supplier=&cursor=`, `GET /customer/bearings/{id}`, `POST /customer/availability`, `POST /customer/quotes`, `GET /customer/quotes`, `GET /customer/quotes/{id}`; `/admin/quotes` (list/filter/detail), `POST /admin/quotes/{id}/status`, `GET /admin/quotes/{id}/emails` (delivery status, FR-ADM-7 view).
+**Endpoints:** `GET /customer/bearings?q=&brand_id=&supplier_id=&offset=&limit=` (offset paging: results are ranked by similarity, which keyset cursors do not fit; FR-CAT-5 allows either), `GET /customer/bearings/{id}`, `POST /customer/availability`, `POST /customer/quotes`, `GET /customer/quotes`, `GET /customer/quotes/{id}`; `/admin/quotes` (list/filter/detail), `POST /admin/quotes/{id}/status`, `GET /admin/quotes/{id}/emails` (delivery status, FR-ADM-7 view).
 **Requirements:** BR-1, BR-3, BR-5, FR-CAT-1–5, FR-CAT-7, FR-AV-1–6, FR-Q-1–7, FR-ADM-5, FR-MAIL-1–5, NFR-B6, NFR-1, NFR-4.
 **Tests:** the BR-1 sentinel never appears in any customer response or email; availability responses identical in shape for yes/no; rate limit reached through `/availability` and through `/quotes`; idempotent double submit; provider down → quote persisted, emails sent after recovery; worker crash mid-send → row reclaimed.
 **Done when:** acceptance §13 #1, #2, #3 and #5 pass. OpenAPI for the customer API is frozen as v1 for the mobile team.

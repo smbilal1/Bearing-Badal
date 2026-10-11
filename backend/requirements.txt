@@ -21,6 +21,9 @@ argon2-cffi>=23.1,<26.0           # password hashing (FR-AUTH-6)
 # IDs
 uuid-utils>=0.10,<1.0             # UUIDv7 primary keys (stdlib uuid7 needs Python 3.14)
 
+# Time zones (NFR-9): Windows has no system tz database for zoneinfo
+tzdata>=2024.1
+
 # Outbound HTTP (email provider, WhatsApp Cloud API)
 httpx>=0.28,<1.0
 
