@@ -50,8 +50,25 @@ class Settings(BaseSettings):
     login_lockout_minutes: int = 15
     setup_code_ttl_days: int = 7
 
+    # Availability anti-probing (FR-AV-3, FR-AV-4). A quote's server-side re-check counts too,
+    # so each quote uses two of the per-option checks (one check + one re-check).
+    availability_max_qty: int = 100_000
+    availability_checks_per_option_per_day: int = 10
+    availability_checks_per_day: int = 200
+
+    # Email (FR-MAIL-*). Only the fake sender exists until a provider is chosen; the outbox
+    # worker refuses to start with it in prod (it would mark emails sent without sending).
+    email_provider: Literal["fake"] = "fake"
+    email_from: str = "quotes@example.com"
+    business_inbox_email: str = ""  # internal quote notifications (FR-MAIL-1)
+    email_send_timeout_seconds: float = 30
+
     # Workers
     outbox_poll_interval_seconds: float = 2
+    outbox_batch_size: int = 20
+    outbox_lease_seconds: int = 300  # must stay well above email_send_timeout_seconds
+    outbox_max_attempts: int = 8
+    outbox_retry_base_seconds: int = 30  # doubles per attempt, capped at one hour
     housekeeping_interval_seconds: float = 3600
 
     @field_validator("cors_origins", mode="before")

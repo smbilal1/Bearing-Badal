@@ -23,6 +23,11 @@ from tests.br1 import STOCK_SENTINEL, assert_no_stock_leak
 
 STOCK_LIKE = re.compile(r"stock|qty|quantity|on_?hand|remaining|available_qty|inventory", re.I)
 AUDIENCE_SUFFIXES = ("CustomerOut", "PublicOut")
+# Fields that match STOCK_LIKE but hold the customer's own input, never a stock level. Keep this
+# list short and exact; every entry needs a reason.
+ALLOWED_FIELDS = {
+    "QuoteCustomerOut.quantity",  # the quantity the customer asked for in their quote request
+}
 
 
 def _all_schema_classes() -> list[type[BaseModel]]:
@@ -48,8 +53,10 @@ def _stock_fields(model: type[BaseModel], seen: set[type[BaseModel]]) -> list[st
     seen.add(model)
     problems = []
     for name, field in model.model_fields.items():
-        if STOCK_LIKE.search(name) or (field.alias and STOCK_LIKE.search(field.alias)):
-            problems.append(f"{model.__name__}.{name}")
+        qualified = f"{model.__name__}.{name}"
+        stock_like = STOCK_LIKE.search(name) or (field.alias and STOCK_LIKE.search(field.alias))
+        if stock_like and qualified not in ALLOWED_FIELDS:
+            problems.append(qualified)
         for nested in _nested_models(field.annotation):
             problems += _stock_fields(nested, seen)
     return problems
@@ -61,7 +68,12 @@ def customer_schemas() -> list[type[BaseModel]]:
 
 def test_customer_schemas_are_discovered() -> None:
     names = {c.__name__ for c in customer_schemas()}
-    assert {"BearingCustomerOut", "BearingOptionCustomerOut"} <= names
+    assert {
+        "BearingCustomerOut",
+        "BearingOptionCustomerOut",
+        "AvailabilityCustomerOut",
+        "QuoteCustomerOut",
+    } <= names
 
 
 def test_no_customer_schema_has_a_stock_like_field() -> None:

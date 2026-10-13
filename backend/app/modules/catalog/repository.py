@@ -28,6 +28,18 @@ class OptionRow:
     supplier_name: str
 
 
+@dataclass(frozen=True)
+class OrderableOption:
+    """An option a customer may check and quote right now, with the names quotes snapshot."""
+
+    option_id: uuid.UUID
+    supplier_id: uuid.UUID
+    bearing_number: str
+    brand_name: str
+    supplier_name: str
+    type: str | None
+
+
 def _bearing_ids_with_options(*conditions: ColumnElement[bool]) -> Select[tuple[uuid.UUID]]:
     """Uncorrelated, so Postgres can hash it once instead of re-running it per bearing."""
     return (
@@ -124,8 +136,48 @@ class CatalogRepository:
     async def get_bearing(self, bearing_id: uuid.UUID) -> Bearing | None:
         return await self.session.get(Bearing, bearing_id)
 
+    async def get_orderable_option(self, option_id: uuid.UUID) -> OrderableOption | None:
+        """The option if it and its bearing, brand and supplier are all active (FR-CAT-7)."""
+        stmt = (
+            select(
+                BearingOption.id,
+                BearingOption.supplier_id,
+                Bearing.number,
+                Brand.name,
+                Supplier.name,
+                BearingOption.type,
+            )
+            .join(Bearing, Bearing.id == BearingOption.bearing_id)
+            .join(Brand, Brand.id == BearingOption.brand_id)
+            .join(Supplier, Supplier.id == BearingOption.supplier_id)
+            .where(
+                BearingOption.id == option_id,
+                BearingOption.is_active.is_(True),
+                Bearing.is_active.is_(True),
+                Brand.is_active.is_(True),
+                Supplier.is_active.is_(True),
+            )
+        )
+        row = (await self.session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        oid, supplier_id, number, brand, supplier, type_ = row
+        return OrderableOption(
+            option_id=oid,
+            supplier_id=supplier_id,
+            bearing_number=number,
+            brand_name=brand,
+            supplier_name=supplier,
+            type=type_,
+        )
+
     async def options_for_bearings(
-        self, bearing_ids: Sequence[uuid.UUID], *, active_only: bool
+        self,
+        bearing_ids: Sequence[uuid.UUID],
+        *,
+        active_only: bool,
+        brand_id: uuid.UUID | None = None,
+        supplier_id: uuid.UUID | None = None,
     ) -> list[OptionRow]:
         """Options of the given bearings with brand and supplier names, no stock."""
         if not bearing_ids:
@@ -149,5 +201,9 @@ class CatalogRepository:
                 Brand.is_active.is_(True),
                 Supplier.is_active.is_(True),
             )
+        if brand_id is not None:
+            stmt = stmt.where(BearingOption.brand_id == brand_id)
+        if supplier_id is not None:
+            stmt = stmt.where(BearingOption.supplier_id == supplier_id)
         rows = (await self.session.execute(stmt)).all()
         return [OptionRow(option=o, brand_name=b, supplier_name=s) for o, b, s in rows]

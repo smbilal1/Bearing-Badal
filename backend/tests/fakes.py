@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.exceptions import ConflictError
+from app.integrations.email.fake import FakeEmailSender
 from app.modules.app_config.repository import AppSettingRepository
 from app.modules.app_config.service import AppConfigService
 from app.modules.auth.admin_service import AdminAccountService
@@ -19,16 +20,22 @@ from app.modules.auth.passwords import PasswordHasher
 from app.modules.auth.repository import AdminRepository, AuthSessionRepository
 from app.modules.auth.service import AuthPolicy, AuthService
 from app.modules.auth.tokens import TokenHasher
+from app.modules.availability.service import AvailabilityPolicy, AvailabilityService
+from app.modules.catalog.admin_repository import OptionAdminRow
 from app.modules.catalog.admin_service import CatalogAdminService
 from app.modules.catalog.import_service import CatalogImportService
 from app.modules.catalog.models import Brand
+from app.modules.catalog.service import CatalogService
 from app.modules.customers.admin_service import CustomerAdminService
 from app.modules.customers.models import Customer, CustomerPhone
 from app.modules.customers.repository import CustomerPhoneRepository, CustomerRepository
 from app.modules.customers.service import CustomerService
+from app.modules.notifications.service import OutboxDispatcher, OutboxPolicy
+from app.modules.quotes.admin_service import QuoteAdminService
+from app.modules.quotes.service import QuoteNotificationConfig, QuoteService
 from app.modules.rate_limit.repository import RateLimitRepository
 from app.modules.rate_limit.service import RateLimiter
-from app.modules.suppliers.admin_service import SupplierAdminService
+from app.modules.suppliers.admin_service import NewSupplierEmail, SupplierAdminService
 from app.modules.suppliers.models import Supplier
 from tests.catalog_fakes import (
     CatalogStore,
@@ -36,6 +43,12 @@ from tests.catalog_fakes import (
     FakeCatalogRepository,
     FakeSupplierEmailRepository,
     FakeSupplierRepository,
+)
+from tests.quote_fakes import (
+    FakeAvailabilityRepository,
+    FakeOutboxRepository,
+    FakeQuoteRepository,
+    QuoteStore,
 )
 
 # Cheap argon2 parameters: same code path, milliseconds instead of ~50 ms per hash.
@@ -51,6 +64,19 @@ TEST_POLICY = AuthPolicy(
     lockout_window=timedelta(minutes=15),
     setup_code_ttl=timedelta(days=7),
 )
+
+
+TEST_AVAILABILITY = AvailabilityPolicy(
+    max_quantity=100_000, checks_per_option_per_day=6, checks_per_day=20
+)
+TEST_OUTBOX = OutboxPolicy(
+    batch_size=10,
+    lease=timedelta(minutes=5),
+    max_attempts=3,
+    retry_base=timedelta(seconds=30),
+    send_timeout_seconds=5,
+)
+BUSINESS_INBOX = "sales@example.com"
 
 
 class Clock:
@@ -224,6 +250,11 @@ class World:
     rate_limits: FakeRateLimitStore = field(default_factory=FakeRateLimitStore)
     app_settings: FakeAppSettingRepository = field(default_factory=FakeAppSettingRepository)
     catalog: CatalogStore = field(default_factory=CatalogStore)
+    quotes: QuoteStore = field(default_factory=QuoteStore)
+    email: FakeEmailSender = field(default_factory=FakeEmailSender)
+    availability_policy: AvailabilityPolicy = TEST_AVAILABILITY
+    outbox_policy: OutboxPolicy = TEST_OUTBOX
+    business_inbox: list[str] = field(default_factory=lambda: [BUSINESS_INBOX])
     policy: AuthPolicy = TEST_POLICY
     tokens: TokenHasher = field(default_factory=lambda: TokenHasher("test-pepper"))
     sessions: FakeAuthSessionRepository = field(init=False)
@@ -289,6 +320,83 @@ class World:
             admin=FakeCatalogAdminRepository(self.catalog),
             suppliers=FakeSupplierRepository(self.catalog),
             clock=self.clock,
+        )
+
+    def catalog_service(self) -> CatalogService:
+        return CatalogService(catalog=FakeCatalogRepository(self.catalog))
+
+    def availability_service(self) -> AvailabilityService:
+        return AvailabilityService(
+            uow=self.uow,
+            catalog=FakeCatalogRepository(self.catalog),
+            availability=FakeAvailabilityRepository(self.catalog, self.quotes),
+            limiter=RateLimiter(self.rate_limits, clock=self.clock),
+            policy=self.availability_policy,
+            clock=self.clock,
+        )
+
+    def quote_service(self) -> QuoteService:
+        return QuoteService(
+            uow=self.uow,
+            quotes=FakeQuoteRepository(self.quotes, self.customers.rows),
+            availability=self.availability_service(),
+            customers=self.customers,
+            supplier_emails=FakeSupplierEmailRepository(self.catalog),
+            outbox=FakeOutboxRepository(self.quotes),
+            notifications=QuoteNotificationConfig(
+                business_inbox=self.business_inbox, timezone="Asia/Karachi"
+            ),
+            clock=self.clock,
+        )
+
+    def quote_admin_service(self) -> QuoteAdminService:
+        return QuoteAdminService(
+            uow=self.uow,
+            quotes=FakeQuoteRepository(self.quotes, self.customers.rows),
+            outbox=FakeOutboxRepository(self.quotes),
+            clock=self.clock,
+        )
+
+    def outbox_dispatcher(self) -> OutboxDispatcher:
+        return OutboxDispatcher(
+            uow=self.uow,
+            outbox=FakeOutboxRepository(self.quotes),
+            email=self.email,
+            policy=self.outbox_policy,
+            clock=self.clock,
+        )
+
+    async def option(
+        self,
+        *,
+        stock: int = 25,
+        number: str = "6205-2RS",
+        brand: str = "SKF",
+        supplier: str = "Karachi Bearing House",
+        supplier_emails: tuple[str, ...] = ("sales@kbh.example",),
+        type: str | None = "2RS",
+    ) -> OptionAdminRow:
+        """An active option with its bearing, brand and supplier, reusing those by name."""
+        catalog = self.catalog_admin_service()
+        brand_row = next(
+            (b for b in self.catalog.brands.values() if b.name == brand), None
+        ) or await catalog.create_brand(brand)
+        supplier_row = next(
+            (s for s in self.catalog.suppliers.values() if s.name == supplier), None
+        )
+        if supplier_row is None:
+            supplier_row, _ = await self.supplier_admin_service().create(
+                name=supplier, emails=[NewSupplierEmail(email=e) for e in supplier_emails]
+            )
+        bearing = next(
+            (b for b in self.catalog.bearings.values() if b.number == number), None
+        ) or await catalog.create_bearing(number)
+        return await catalog.create_option(
+            bearing_id=bearing.id,
+            brand_id=brand_row.id,
+            supplier_id=supplier_row.id,
+            type=type,
+            qty=stock,
         )
 
     async def brand(self, name: str = "SKF") -> Brand:

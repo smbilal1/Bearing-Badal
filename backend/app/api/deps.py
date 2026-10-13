@@ -15,10 +15,14 @@ from app.core.config import Settings
 from app.core.exceptions import AccessDeniedError, UnauthenticatedError
 from app.modules.app_config.service import AppConfigService
 from app.modules.auth.service import AdminPrincipal, AuthService, CustomerPrincipal
+from app.modules.availability.service import AvailabilityService
 from app.modules.catalog.admin_service import CatalogAdminService
 from app.modules.catalog.import_service import CatalogImportService
+from app.modules.catalog.service import CatalogService
 from app.modules.customers.admin_service import CustomerAdminService
 from app.modules.customers.service import CustomerService
+from app.modules.quotes.admin_service import QuoteAdminService
+from app.modules.quotes.service import QuoteService
 from app.modules.suppliers.admin_service import SupplierAdminService
 
 _bearer = HTTPBearer(auto_error=False)
@@ -78,6 +82,26 @@ def get_catalog_import_service(
     session: AsyncSession = Depends(get_session),
 ) -> CatalogImportService:
     return container.build_catalog_import_service(session)
+
+
+def get_catalog_service(session: AsyncSession = Depends(get_session)) -> CatalogService:
+    return container.build_catalog_service(session)
+
+
+def get_availability_service(
+    session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_app_settings)
+) -> AvailabilityService:
+    return container.build_availability_service(session, settings)
+
+
+def get_quote_service(
+    session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_app_settings)
+) -> QuoteService:
+    return container.build_quote_service(session, settings)
+
+
+def get_quote_admin_service(session: AsyncSession = Depends(get_session)) -> QuoteAdminService:
+    return container.build_quote_admin_service(session)
 
 
 # --- Guards (ARCHITECTURE.md §4.9) --------------------------------------------------------

@@ -17,7 +17,7 @@ from app.modules.catalog.admin_repository import CatalogAdminRepository, OptionA
 from app.modules.catalog.importer import BearingState, ExistingOptionKey, OptionState
 from app.modules.catalog.models import Bearing, BearingOption, Brand, CatalogImport
 from app.modules.catalog.normalize import normalize_bearing_number
-from app.modules.catalog.repository import CatalogRepository, OptionRow
+from app.modules.catalog.repository import CatalogRepository, OptionRow, OrderableOption
 from app.modules.catalog.stock_models import OptionStock
 from app.modules.suppliers.models import Supplier, SupplierEmail
 from app.modules.suppliers.repository import SupplierEmailRepository, SupplierRepository
@@ -180,8 +180,29 @@ class FakeCatalogRepository(CatalogRepository):
     async def get_bearing(self, bearing_id: uuid.UUID) -> Bearing | None:
         return self.store.bearings.get(bearing_id)
 
+    async def get_orderable_option(self, option_id: uuid.UUID) -> OrderableOption | None:
+        o = self.store.options.get(option_id)
+        if o is None or not self._option_ok(o, True, None, None):
+            return None
+        bearing = self.store.bearings[o.bearing_id]
+        if not bearing.is_active:
+            return None
+        return OrderableOption(
+            option_id=o.id,
+            supplier_id=o.supplier_id,
+            bearing_number=bearing.number,
+            brand_name=self.store.brands[o.brand_id].name,
+            supplier_name=self.store.suppliers[o.supplier_id].name,
+            type=o.type,
+        )
+
     async def options_for_bearings(
-        self, bearing_ids: Sequence[uuid.UUID], *, active_only: bool
+        self,
+        bearing_ids: Sequence[uuid.UUID],
+        *,
+        active_only: bool,
+        brand_id: uuid.UUID | None = None,
+        supplier_id: uuid.UUID | None = None,
     ) -> list[OptionRow]:
         return [
             OptionRow(
@@ -190,7 +211,8 @@ class FakeCatalogRepository(CatalogRepository):
                 supplier_name=self.store.suppliers[o.supplier_id].name,
             )
             for o in self.store.options.values()
-            if o.bearing_id in bearing_ids and self._option_ok(o, active_only, None, None)
+            if o.bearing_id in bearing_ids
+            and self._option_ok(o, active_only, brand_id, supplier_id)
         ]
 
 
