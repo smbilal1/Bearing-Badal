@@ -40,11 +40,11 @@ async def client(world: World) -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
-async def login(client: httpx.AsyncClient, world: World, username: str = "acme") -> dict[str, str]:
-    await world.active_customer(username=username)
-    response = await client.post(
-        f"{API}/auth/login", json={"username": username, "password": PASSWORD}
-    )
+async def login(
+    client: httpx.AsyncClient, world: World, email: str = "acme@example.com"
+) -> dict[str, str]:
+    await world.active_customer(email=email)
+    response = await client.post(f"{API}/auth/login", json={"email": email, "password": PASSWORD})
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
@@ -65,12 +65,10 @@ async def quote(
     option: OptionAdminRow,
     qty: int = 10,
     key: str = "key-1",
+    **extra: object,
 ) -> httpx.Response:
-    return await client.post(
-        f"{API}/quotes",
-        headers={**auth, "Idempotency-Key": key},
-        json={"option_id": str(option.option.id), "quantity": qty},
-    )
+    body = {"option_id": str(option.option.id), "quantity": qty, "reply_via": "email", **extra}
+    return await client.post(f"{API}/quotes", headers={**auth, "Idempotency-Key": key}, json=body)
 
 
 async def test_customer_endpoints_require_a_customer_token(
@@ -79,6 +77,7 @@ async def test_customer_endpoints_require_a_customer_token(
     admin = await admin_login(client, world, "admin")
     some_id = uuid.uuid4()
     requests = [
+        ("GET", f"{API}/brands"),
         ("GET", f"{API}/bearings"),
         ("GET", f"{API}/bearings/{some_id}"),
         ("POST", f"{API}/availability"),
@@ -127,6 +126,21 @@ async def test_search_groups_options_and_never_shows_stock(
     assert (
         await client.get(f"{API}/bearings", headers=auth, params={"limit": 51})
     ).status_code == 422
+
+
+async def test_brand_filter_list(client: httpx.AsyncClient, world: World) -> None:
+    """The company filter: active brands with something to offer, by name."""
+    auth = await login(client, world)
+    await world.option(brand="SKF")
+    await world.option(brand="FAG", number="7000")
+    hidden = await world.option(brand="NSK", number="6301")
+    await world.catalog_admin_service().update_option(hidden.option.id, {"is_active": False})
+    await world.catalog_admin_service().create_brand("Timken")  # no bearings yet
+
+    response = await client.get(f"{API}/brands", headers=auth)
+    assert response.status_code == 200, response.text
+    assert [b["name"] for b in response.json()] == ["FAG", "SKF"]
+    assert set(response.json()[0]) == {"id", "name"}
 
 
 async def test_inactive_bearing_is_not_found(client: httpx.AsyncClient, world: World) -> None:
@@ -200,6 +214,7 @@ async def test_quote_create_retry_and_conflict(client: httpx.AsyncClient, world:
     assert body["reference"] == "QR-000001"
     assert body["status"] == "requested"
     assert body["is_backorder"] is False
+    assert (body["reply_via"], body["reply_to"]) == ("email", "acme@example.com")
     assert (body["bearing_number"], body["brand"], body["type"], body["quantity"]) == (
         "6205-2RS",
         "SKF",
@@ -212,32 +227,54 @@ async def test_quote_create_retry_and_conflict(client: httpx.AsyncClient, world:
     replay = await quote(client, auth, option)
     assert replay.status_code == 200
     assert replay.json() == body
-    assert len(world.quotes.quotes) == 1 and len(world.quotes.outbox) == 2
+    assert len(world.quotes.quotes) == 1 and len(world.quotes.outbox) == 1
 
     reused = await quote(client, auth, option, qty=11)
     assert (reused.status_code, reused.json()["code"]) == (409, "idempotency_key_reused")
 
     missing_key = await client.post(
-        f"{API}/quotes", headers=auth, json={"option_id": str(option.option.id), "quantity": 1}
+        f"{API}/quotes",
+        headers=auth,
+        json={"option_id": str(option.option.id), "quantity": 1, "reply_via": "email"},
     )
     assert missing_key.status_code == 422
+    missing_reply = await client.post(
+        f"{API}/quotes",
+        headers={**auth, "Idempotency-Key": "other"},
+        json={"option_id": str(option.option.id), "quantity": 1},
+    )
+    assert missing_reply.status_code == 422
+    bad_reply = await quote(client, auth, option, key="k3", reply_via="sms")
+    assert bad_reply.status_code == 422
 
 
-async def test_quote_when_not_available_is_a_backorder(
+async def test_not_available_needs_consent_to_order(
     client: httpx.AsyncClient, world: World
 ) -> None:
     auth = await login(client, world)
     option = await world.option(stock=5)
-    response = await quote(client, auth, option, qty=6)
-    assert response.status_code == 201
-    assert response.json()["is_backorder"] is True
+    refused = await quote(client, auth, option, qty=6)
+    assert (refused.status_code, refused.json()["code"]) == (409, "order_consent_required")
+    assert_no_stock_leak(refused.content)
+
+    # The same key can be used again: nothing was created.
+    ordered = await quote(client, auth, option, qty=6, order_consent=True)
+    assert ordered.status_code == 201, ordered.text
+    assert ordered.json()["is_backorder"] is True
+
+
+async def test_whatsapp_reply_needs_a_phone(client: httpx.AsyncClient, world: World) -> None:
+    auth = await login(client, world)  # admin-created, no phone
+    option = await world.option()
+    response = await quote(client, auth, option, reply_via="whatsapp")
+    assert (response.status_code, response.json()["code"]) == (422, "phone_required")
 
 
 async def test_customers_see_only_their_own_quotes(client: httpx.AsyncClient, world: World) -> None:
     """Acceptance §13 #5: customer A cannot read customer B's quote (404)."""
     option = await world.option()
-    a = await login(client, world, "acme")
-    b = await login(client, world, "beta")
+    a = await login(client, world, "acme@example.com")
+    b = await login(client, world, "beta@example.com")
     a_quote = (await quote(client, a, option)).json()
 
     assert (await client.get(f"{API}/quotes/{a_quote['id']}", headers=a)).status_code == 200
@@ -256,7 +293,7 @@ async def test_customers_see_only_their_own_quotes(client: httpx.AsyncClient, wo
 async def test_deactivated_customer_cannot_quote(client: httpx.AsyncClient, world: World) -> None:
     auth = await login(client, world)
     option = await world.option()
-    customer = await world.customers.get_by_username("acme")
+    customer = await world.customers.get_by_email("acme@example.com")
     assert customer is not None
     await world.customer_admin_service().deactivate(customer.id)
     assert (await quote(client, auth, option)).status_code == 401
@@ -288,10 +325,11 @@ async def test_admin_manages_quotes(client: httpx.AsyncClient, world: World) -> 
     detail = changed.json()
     assert detail["quote"]["status"] == "quoted"
     assert [h["to_status"] for h in detail["history"]] == ["requested", "quoted"]
-    assert {e["kind"]: e["status"] for e in detail["emails"]} == {
-        "quote_internal": "pending",
-        "quote_supplier": "pending",
-    }
+    assert {e["kind"]: e["status"] for e in detail["emails"]} == {"quote_internal": "pending"}
+    assert (detail["quote"]["reply_via"], detail["quote"]["reply_to"]) == (
+        "email",
+        "acme@example.com",
+    )
 
     invalid = await client.post(
         f"{admin_api}/{created['id']}/status", headers=staff, json={"status": "requested"}
@@ -303,11 +341,19 @@ async def test_admin_manages_quotes(client: httpx.AsyncClient, world: World) -> 
     assert bogus.status_code == 422
 
     emails = await client.get(f"{admin_api}/{created['id']}/emails", headers=staff)
-    assert sorted(e["to"][0] for e in emails.json()) == ["sales@example.com", "sales@kbh.example"]
+    assert [e["to"] for e in emails.json()] == [["sales@example.com"]]
     assert (await client.get(f"{admin_api}/{uuid.uuid4()}", headers=staff)).status_code == 404
 
     quoted = await client.get(admin_api, headers=staff, params={"status": "quoted"})
     assert [q["id"] for q in quoted.json()["items"]] == [created["id"]]
+    for params, total in (
+        ({"reply_via": "email"}, 1),
+        ({"reply_via": "whatsapp"}, 0),
+        ({"is_backorder": "false"}, 1),
+        ({"is_backorder": "true"}, 0),
+    ):
+        found = await client.get(admin_api, headers=staff, params=params)
+        assert found.json()["total"] == total, params
     bad_filter = await client.get(admin_api, headers=staff, params={"status": "bogus"})
     assert bad_filter.status_code == 422
 
@@ -322,6 +368,7 @@ def test_openapi_schema_builds_with_the_customer_contract() -> None:
     schema = create_app(make_settings()).openapi()
     paths = schema["paths"]
     for path in (
+        "/api/v1/customer/brands",
         "/api/v1/customer/bearings",
         "/api/v1/customer/bearings/{bearing_id}",
         "/api/v1/customer/availability",

@@ -1,4 +1,5 @@
-"""Customer management for admins (FR-ADM-4, FR-AUTH-1, FR-AUTH-2, FR-AUTH-4)."""
+"""Customer management for admins (FR-ADM-4, FR-AUTH-1, FR-AUTH-2, FR-AUTH-4), including
+approving self-signed-up customers."""
 
 import re
 import uuid
@@ -14,12 +15,13 @@ from app.core.uow import UnitOfWork
 from app.modules.auth.passwords import PasswordHasher
 from app.modules.auth.repository import AuthSessionRepository
 from app.modules.auth.tokens import new_setup_code, normalize_setup_code
+from app.modules.customers.access import AccessStatus, access_status
 from app.modules.customers.models import Customer, CustomerPhone
 from app.modules.customers.repository import CustomerPhoneRepository, CustomerRepository
 
-USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 E164_PATTERN = re.compile(r"^\+[1-9][0-9]{7,14}$")
-UPDATABLE_FIELDS = frozenset({"company_name", "contact_name", "email", "notes"})
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+UPDATABLE_FIELDS = frozenset({"email", "phone", "company_name", "contact_name", "notes"})
 MAX_PAGE_SIZE = 100
 
 
@@ -31,14 +33,17 @@ class SetupCode:
     expires_at: datetime
 
 
-def normalize_username(username: str) -> str:
-    value = username.strip().lower()
-    if not USERNAME_PATTERN.match(value):
-        raise InvalidInputError(
-            "Username must be 3-64 characters: letters, digits, '.', '_' or '-'.",
-            code="invalid_username",
-        )
+def normalize_customer_email(email: object) -> str:
+    """The login: trimmed and lower-cased (the column is case-insensitive anyway)."""
+    value = str(email or "").strip().lower()
+    if len(value) > 254 or not EMAIL_PATTERN.match(value):
+        raise InvalidInputError("Enter a valid email address.", code="invalid_email")
     return value
+
+
+def _optional(value: object) -> str | None:
+    text = " ".join(str(value).split()) if value is not None else ""
+    return text or None
 
 
 def normalize_phone(raw: str) -> str:
@@ -77,22 +82,26 @@ class CustomerAdminService:
     async def create(
         self,
         *,
-        username: str,
-        company_name: str,
+        email: str,
+        company_name: str | None = None,
         contact_name: str | None = None,
-        email: str | None = None,
+        phone: str | None = None,
         notes: str | None = None,
         created_by: uuid.UUID | None = None,
     ) -> tuple[Customer, SetupCode]:
+        """An admin-created customer is approved at once (no trial) and gets a one-time setup
+        code to choose a password."""
         now = self.clock()
         customer = Customer(
             id=uuid7(),
-            username=normalize_username(username),
-            company_name=company_name.strip(),
-            contact_name=contact_name,
-            email=email,
+            email=normalize_customer_email(email),
+            phone_e164=normalize_phone(phone) if phone else None,
+            company_name=_optional(company_name),
+            contact_name=_optional(contact_name),
             notes=notes,
             is_active=True,
+            approved_at=now,
+            approved_by=created_by,
             created_by=created_by,
             created_at=now,
             updated_at=now,
@@ -106,13 +115,32 @@ class CustomerAdminService:
         self,
         *,
         q: str | None = None,
-        is_active: bool | None = None,
+        status: AccessStatus | None = None,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[list[Customer], int]:
         return await self.customers.search(
-            q=q, is_active=is_active, offset=max(offset, 0), limit=min(max(limit, 1), MAX_PAGE_SIZE)
+            q=q,
+            status=status,
+            now=self.clock(),
+            offset=max(offset, 0),
+            limit=min(max(limit, 1), MAX_PAGE_SIZE),
         )
+
+    def access_status(self, customer: Customer) -> AccessStatus:
+        return access_status(customer, self.clock())
+
+    async def approve(self, customer_id: uuid.UUID, admin_id: uuid.UUID) -> Customer:
+        """Full access from now on, also after the trial. A deactivated customer stays blocked
+        until activated: deactivation always wins."""
+        customer = await self.get(customer_id)
+        if customer.approved_at is None:
+            now = self.clock()
+            customer.approved_at = now
+            customer.approved_by = admin_id
+            customer.updated_at = now
+        await self.uow.commit()
+        return customer
 
     async def get(self, customer_id: uuid.UUID) -> Customer:
         customer = await self.customers.get(customer_id)
@@ -124,12 +152,20 @@ class CustomerAdminService:
         unknown = set(changes) - UPDATABLE_FIELDS
         if unknown:
             raise InvalidInputError(f"Cannot update: {', '.join(sorted(unknown))}.")
-        if "company_name" in changes and not str(changes["company_name"] or "").strip():
-            raise InvalidInputError("Company name is required.", code="invalid_company_name")
         customer = await self.get(customer_id)
-        for field, value in changes.items():
-            setattr(customer, field, value)
+        if "email" in changes:
+            customer.email = normalize_customer_email(changes["email"])
+        if "phone" in changes:
+            phone = changes["phone"]
+            customer.phone_e164 = normalize_phone(str(phone)) if phone else None
+        for field in ("company_name", "contact_name"):
+            if field in changes:
+                setattr(customer, field, _optional(changes[field]))
+        if "notes" in changes:
+            customer.notes = str(changes["notes"]) if changes["notes"] is not None else None
         customer.updated_at = self.clock()
+        if "email" in changes:
+            await self.customers.flush_email_change()  # 409 if another customer has it
         await self.uow.commit()
         return customer
 

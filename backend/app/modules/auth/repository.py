@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
 from app.modules.auth.models import Admin, AuthSession
+from app.modules.customers.access import has_access_clause
 from app.modules.customers.models import Customer
 
 
@@ -42,8 +43,9 @@ class AuthSessionRepository:
     async def find_customer_session(
         self, access_token_hash: str, now: datetime
     ) -> tuple[AuthSession, Customer] | None:
-        """A live session of an ACTIVE customer: deactivation applies on the next request
-        even if a session was somehow not revoked (FR-AUTH-2)."""
+        """A live session of a customer who has access right now (active, and approved or in
+        the trial): deactivation and trial expiry apply on the next request even if a session
+        was not revoked (FR-AUTH-2)."""
         stmt = (
             select(AuthSession, Customer)
             .join(Customer, AuthSession.customer_id == Customer.id)
@@ -51,7 +53,7 @@ class AuthSessionRepository:
                 AuthSession.access_token_hash == access_token_hash,
                 AuthSession.revoked_at.is_(None),
                 AuthSession.access_expires_at > now,
-                Customer.is_active.is_(True),
+                has_access_clause(now),
             )
         )
         row = (await self.session.execute(stmt)).first()

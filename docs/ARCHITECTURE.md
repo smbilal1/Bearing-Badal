@@ -80,7 +80,7 @@ A test walks all customer/public schemas and fails if any field is named like `s
 ### 4.4 Transactional Outbox (NFR-B6, FR-MAIL-4)
 One generic `outbox` table carries all outbound work, with a `channel` column (`email`, `whatsapp`) and a channel-specific `payload` (see [DATABASE.md](DATABASE.md) §3.4).
 
-`QuoteService.create_quote()` in **one transaction**: insert quote → insert status history → insert two `outbox` rows: one internal email, and one supplier email addressed To/Cc all of the supplier's active addresses (FR-MAIL-5). WhatsApp replies are queued the same way (§5.3).
+`QuoteService.create_quote()` in **one transaction**: insert quote → insert status history → insert one `outbox` row: the email to the business inbox (changed 2026-10-25; supplier emails are no longer sent). WhatsApp replies are queued the same way (§5.3).
 
 The worker claims rows with `FOR UPDATE SKIP LOCKED` and a **lease** (`status='sending'`, `locked_until`), sends via the matching adapter outside any DB transaction, then marks `sent` or reschedules with exponential backoff. Expired leases are reclaimed, so a worker crash mid-send cannot leave a row stuck. Admin resend resets the existing row. Result: at-least-once delivery, no lost quotes if a provider is down, safe with multiple worker instances.
 

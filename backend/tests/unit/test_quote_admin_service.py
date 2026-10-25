@@ -13,10 +13,8 @@ def world() -> World:
     return World()
 
 
-async def quote(world: World, key: str = "k1", username: str = "acme") -> QuoteRequest:
-    customer = await world.customers.get_by_username(username) or await world.active_customer(
-        username=username
-    )
+async def quote(world: World, key: str = "k1", email: str = "acme@example.com") -> QuoteRequest:
+    customer = await world.customers.get_by_email(email) or await world.active_customer(email=email)
     option = next(iter(world.catalog.options.values()), None)
     option_id = option.id if option else (await world.option()).option.id
     result = await world.quote_service().create_quote(
@@ -25,6 +23,7 @@ async def quote(world: World, key: str = "k1", username: str = "acme") -> QuoteR
         quantity=3,
         idempotency_key=key,
         channel="app",
+        reply_via="email",
     )
     return result.quote
 
@@ -48,7 +47,7 @@ async def test_status_lifecycle_is_recorded_and_attributed(world: World) -> None
         ("requested", "quoted", admin.id, "Sent price"),
         ("quoted", "closed", admin.id, None),
     ]
-    assert [e.kind for e in detail.emails] == ["quote_internal", "quote_supplier"]
+    assert [e.kind for e in detail.emails] == ["quote_internal"]
 
 
 async def test_invalid_transitions_are_conflicts(world: World) -> None:
@@ -75,7 +74,7 @@ async def test_filters_and_search(world: World) -> None:
     admin = await world.admin()
     first = await quote(world, key="a")
     world.clock.advance(days=1)
-    second = await quote(world, key="b", username="beta")
+    second = await quote(world, key="b", email="beta@example.com")
     service = world.quote_admin_service()
     await service.change_status(second.id, "quoted", admin_id=admin.id)
 

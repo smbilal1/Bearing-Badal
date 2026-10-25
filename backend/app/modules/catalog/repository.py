@@ -136,6 +136,24 @@ class CatalogRepository:
     async def get_bearing(self, bearing_id: uuid.UUID) -> Bearing | None:
         return await self.session.get(Bearing, bearing_id)
 
+    async def list_brands_with_options(self) -> list[Brand]:
+        """Active brands that have at least one orderable option (the customer's company
+        filter), by name."""
+        has_option = (
+            select(BearingOption.id)
+            .join(Bearing, Bearing.id == BearingOption.bearing_id)
+            .join(Supplier, Supplier.id == BearingOption.supplier_id)
+            .where(
+                BearingOption.brand_id == Brand.id,
+                BearingOption.is_active.is_(True),
+                Bearing.is_active.is_(True),
+                Supplier.is_active.is_(True),
+            )
+            .exists()
+        )
+        stmt = select(Brand).where(Brand.is_active.is_(True), has_option).order_by(Brand.name)
+        return list((await self.session.execute(stmt)).scalars())
+
     async def get_orderable_option(self, option_id: uuid.UUID) -> OrderableOption | None:
         """The option if it and its bearing, brand and supplier are all active (FR-CAT-7)."""
         stmt = (

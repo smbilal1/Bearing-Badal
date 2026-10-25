@@ -5,7 +5,7 @@
 - Refresh-token reuse detection by session family. A rotated token presented again within
   `refresh_reuse_grace` (an app firing two refreshes at once) is refused without revoking the
   family; later reuse looks like theft and revokes the whole family.
-- Lockout per username and per client IP, checked BEFORE the password, so a locked account
+- Lockout per account and per client IP, checked BEFORE the password, so a locked account
   answers the same whether the password is right or wrong (FR-AUTH-5).
 - Customers and admins are separate audiences: a token of one kind is never accepted as the
   other (FR-AUTH-7).
@@ -33,6 +33,8 @@ from app.modules.auth.models import Admin, AuthSession
 from app.modules.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PasswordHasher
 from app.modules.auth.repository import AdminRepository, AuthSessionRepository
 from app.modules.auth.tokens import TokenHasher, new_token, normalize_setup_code
+from app.modules.customers.access import access_status, has_access
+from app.modules.customers.models import Customer
 from app.modules.customers.repository import CustomerRepository
 from app.modules.rate_limit.service import RateLimiter
 
@@ -40,13 +42,16 @@ log = get_logger(__name__)
 
 type SessionKind = Literal["customer", "admin"]
 
-INVALID_LOGIN = "Invalid username or password."
+INVALID_LOGIN = "Invalid email or password."
 INVALID_ADMIN_LOGIN = "Invalid email or password."
-INVALID_SETUP_CODE = "Invalid username or setup code."
+INVALID_SETUP_CODE = "Invalid email or setup code."
 INVALID_SESSION = "Your session has expired. Please log in again."
 INVALID_TOKEN = "Invalid or expired access token."  # noqa: S105 (message, not a secret)
 TOO_MANY_ATTEMPTS = "Too many failed attempts. Please try again later."
 ACCOUNT_DISABLED = "This account is disabled. Please contact us."
+TRIAL_EXPIRED = (
+    "Your free trial has ended and your account is waiting for approval. Please contact us."
+)
 
 LAST_USED_RESOLUTION = timedelta(minutes=5)
 
@@ -137,17 +142,16 @@ class AuthService:
 
     # --- Customers -------------------------------------------------------------------------
 
-    async def login_customer(self, username: str, password: str, *, client_ip: str) -> IssuedTokens:
-        subject = f"customer:{username.strip().lower()}"
+    async def login_customer(self, email: str, password: str, *, client_ip: str) -> IssuedTokens:
+        subject = f"customer:{email.strip().lower()}"
         await self._ensure_not_locked(subject, client_ip)
 
-        customer = await self.customers.get_by_username(username.strip())
+        customer = await self.customers.get_by_email(email.strip())
         hashed = customer.password_hash if customer else None
         if customer is None or not await self.passwords.verify(hashed, password):
             await self._record_failure(subject, client_ip)
             raise UnauthenticatedError(INVALID_LOGIN, code="invalid_credentials")
-        if not customer.is_active:
-            raise AccessDeniedError(ACCOUNT_DISABLED, code="account_disabled")
+        self._ensure_customer_access(customer)
 
         await self.limiter.reset(self._user_key(subject))
         if hashed is not None and self.passwords.needs_rehash(hashed):
@@ -158,7 +162,7 @@ class AuthService:
 
     async def set_customer_password(
         self,
-        username: str,
+        email: str,
         setup_code: str,
         new_password: str,
         *,
@@ -167,11 +171,11 @@ class AuthService:
         """First login (and after an admin reset): exchange the one-time setup code for a
         password of the customer's choosing. Rate-limited exactly like login."""
         validate_new_password(new_password)
-        subject = f"customer:{username.strip().lower()}"
+        subject = f"customer:{email.strip().lower()}"
         await self._ensure_not_locked(subject, client_ip)
 
         now = self.clock()
-        customer = await self.customers.get_by_username(username.strip())
+        customer = await self.customers.get_by_email(email.strip())
         code_hash = None
         if (
             customer is not None
@@ -184,8 +188,7 @@ class AuthService:
         ):
             await self._record_failure(subject, client_ip)
             raise UnauthenticatedError(INVALID_SETUP_CODE, code="invalid_setup_code")
-        if not customer.is_active:
-            raise AccessDeniedError(ACCOUNT_DISABLED, code="account_disabled")
+        self._ensure_customer_access(customer)
 
         customer.password_hash = await self.passwords.hash(new_password)
         customer.setup_code_hash = None
@@ -311,10 +314,26 @@ class AuthService:
         await self.limiter.hit(self._ip_key(client_ip), window)
         await self.uow.commit()  # the failure must count even though the request fails
 
+    async def start_customer_session(self, customer: Customer) -> IssuedTokens:
+        """Logs in a customer who just proved who they are another way (email code at sign-up).
+        The caller commits."""
+        self._ensure_customer_access(customer)
+        issued, _ = await self._start_session(customer_id=customer.id)
+        return issued
+
+    def _ensure_customer_access(self, customer: Customer) -> None:
+        status = access_status(customer, self.clock())
+        if status == "deactivated":
+            raise AccessDeniedError(ACCOUNT_DISABLED, code="account_disabled")
+        if status == "trial_expired":
+            raise AccessDeniedError(TRIAL_EXPIRED, code="trial_expired")
+
     async def _principal_is_active(self, auth_session: AuthSession) -> bool:
+        """Refresh is refused once access ends, so a trial login stops working at trial end
+        even though its refresh token would otherwise slide for 90 days."""
         if auth_session.customer_id is not None:
             customer = await self.customers.get(auth_session.customer_id)
-            return customer is not None and customer.is_active
+            return customer is not None and has_access(customer, self.clock())
         if auth_session.admin_id is not None:
             admin = await self.admins.get(auth_session.admin_id)
             return admin is not None and admin.is_active

@@ -15,15 +15,18 @@ def world() -> World:
 
 
 async def queue_quote(world: World, stock: int = 25) -> None:
+    """Two quotes, so two emails to the business inbox."""
     customer = await world.active_customer()
     option = await world.option(stock=stock)
-    await world.quote_service().create_quote(
-        customer_id=customer.id,
-        option_id=option.option.id,
-        quantity=2,
-        idempotency_key="k",
-        channel="app",
-    )
+    for key in ("k1", "k2"):
+        await world.quote_service().create_quote(
+            customer_id=customer.id,
+            option_id=option.option.id,
+            quantity=2,
+            idempotency_key=key,
+            channel="app",
+            reply_via="email",
+        )
 
 
 def rows(world: World) -> list[OutboxMessage]:
@@ -35,10 +38,7 @@ async def test_sends_and_marks_sent(world: World) -> None:
     result = await world.outbox_dispatcher().dispatch_email_batch()
 
     assert (result.claimed, result.sent) == (2, 2)
-    assert {tuple(m.to) for m in world.email.sent} == {
-        ("sales@example.com",),
-        ("sales@kbh.example",),
-    }
+    assert [tuple(m.to) for m in world.email.sent] == [("sales@example.com",)] * 2
     for m in rows(world):
         assert m.status == "sent" and m.sent_at == world.clock()
         assert m.provider_message_id and m.locked_until is None
@@ -99,8 +99,9 @@ async def test_unaddressed_rows_are_never_sent(world: World) -> None:
     world.business_inbox = []
     await queue_quote(world)
     result = await world.outbox_dispatcher().dispatch_email_batch()
-    assert result.claimed == 1  # only the supplier email
-    assert [tuple(m.to) for m in world.email.sent] == [("sales@kbh.example",)]
+    assert result.claimed == 0
+    assert world.email.sent == []
+    assert all(m.status == "failed" for m in rows(world))
 
 
 async def test_crashed_worker_rows_are_reclaimed_after_the_lease(world: World) -> None:

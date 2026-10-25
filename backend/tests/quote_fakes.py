@@ -106,7 +106,8 @@ class FakeQuoteRepository(QuoteRepository):
         return items[offset : offset + limit], len(items)
 
     def _row(self, quote: QuoteRequest) -> QuoteAdminRow:
-        return QuoteAdminRow(quote, self.customers[quote.customer_id].company_name)
+        customer = self.customers[quote.customer_id]
+        return QuoteAdminRow(quote, customer.company_name, customer.email)
 
     async def get(self, quote_id: uuid.UUID) -> QuoteAdminRow | None:
         quote = self.store.quotes.get(quote_id)
@@ -119,13 +120,16 @@ class FakeQuoteRepository(QuoteRepository):
         self, filters: QuoteFilters, *, offset: int, limit: int
     ) -> tuple[list[QuoteAdminRow], int]:
         def matches(q: QuoteRequest) -> bool:
-            company = self.customers[q.customer_id].company_name
-            text = f"{q.reference} {q.snapshot_bearing_number} {company}".lower()
+            customer = self.customers[q.customer_id]
+            parts = [q.reference, q.snapshot_bearing_number, customer.company_name, customer.email]
+            text = " ".join(p for p in parts if p).lower()
             return (
                 (filters.status is None or q.status == filters.status)
                 and (filters.customer_id is None or q.customer_id == filters.customer_id)
                 and (filters.supplier_id is None or q.supplier_id == filters.supplier_id)
                 and (filters.channel is None or q.channel == filters.channel)
+                and (filters.reply_via is None or q.reply_via == filters.reply_via)
+                and (filters.is_backorder is None or q.is_backorder == filters.is_backorder)
                 and (filters.created_from is None or q.created_at >= filters.created_from)
                 and (filters.created_to is None or q.created_at < filters.created_to)
                 and (not filters.q or filters.q.lower() in text)
@@ -144,7 +148,8 @@ class FakeOutboxRepository(OutboxRepository):
 
     async def add_all(self, messages: Sequence[OutboxMessage]) -> None:
         for message in messages:
-            if any(
+            # Partial unique index: only rows that belong to a quote.
+            if message.quote_id is not None and any(
                 m.quote_id == message.quote_id and m.kind == message.kind
                 for m in self.store.outbox.values()
             ):

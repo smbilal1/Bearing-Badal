@@ -13,7 +13,12 @@ from app.core.exceptions import ConflictError, InvalidInputError, NotFoundError
 from app.core.uow import UnitOfWork
 from app.modules.notifications.models import OutboxMessage
 from app.modules.notifications.repository import OutboxRepository
-from app.modules.quotes.models import QUOTE_STATUSES, QuoteRequest, QuoteStatusHistory
+from app.modules.quotes.models import (
+    QUOTE_STATUSES,
+    REPLY_CHANNELS,
+    QuoteRequest,
+    QuoteStatusHistory,
+)
 from app.modules.quotes.repository import QuoteAdminRow, QuoteFilters, QuoteRepository
 from app.modules.quotes.status import ALLOWED_TRANSITIONS, can_transition
 
@@ -50,6 +55,8 @@ class QuoteAdminService:
             raise InvalidInputError("Unknown status.", code="invalid_status")
         if filters.channel is not None and filters.channel not in CHANNELS:
             raise InvalidInputError("Unknown channel.", code="invalid_channel")
+        if filters.reply_via is not None and filters.reply_via not in REPLY_CHANNELS:
+            raise InvalidInputError("Unknown reply channel.", code="invalid_reply_via")
         if (
             filters.created_from is not None
             and filters.created_to is not None

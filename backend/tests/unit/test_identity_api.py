@@ -48,7 +48,7 @@ async def admin_token(client: httpx.AsyncClient, world: World, role: str = "admi
 async def customer_token(client: httpx.AsyncClient, world: World) -> str:
     await world.active_customer()
     response = await client.post(
-        "/api/v1/customer/auth/login", json={"username": "acme", "password": PASSWORD}
+        "/api/v1/customer/auth/login", json={"email": "acme@example.com", "password": PASSWORD}
     )
     assert response.status_code == 200, response.text
     return str(response.json()["access_token"])
@@ -60,7 +60,7 @@ async def test_onboarding_journey(client: httpx.AsyncClient, world: World) -> No
     created = await client.post(
         "/api/v1/admin/customers",
         headers=bearer(token),
-        json={"username": "acme", "company_name": "Acme Traders", "notes": "internal"},
+        json={"email": "acme@example.com", "company_name": "Acme Traders", "notes": "internal"},
     )
     assert created.status_code == 201
     body = created.json()
@@ -70,7 +70,7 @@ async def test_onboarding_journey(client: httpx.AsyncClient, world: World) -> No
 
     activated = await client.post(
         "/api/v1/customer/auth/set-password",
-        json={"username": "acme", "setup_code": code, "new_password": PASSWORD},
+        json={"email": "acme@example.com", "setup_code": code, "new_password": PASSWORD},
     )
     assert activated.status_code == 200
     me = await client.get("/api/v1/customer/me", headers=bearer(activated.json()["access_token"]))
@@ -80,7 +80,7 @@ async def test_onboarding_journey(client: httpx.AsyncClient, world: World) -> No
     assert_no_stock_leak(me.json())
 
     login = await client.post(
-        "/api/v1/customer/auth/login", json={"username": "acme", "password": PASSWORD}
+        "/api/v1/customer/auth/login", json={"email": "acme@example.com", "password": PASSWORD}
     )
     assert login.status_code == 200
     assert login.json()["token_type"] == "bearer"
@@ -112,7 +112,7 @@ async def test_staff_can_read_but_not_change_customers(
     response = await client.post(
         "/api/v1/admin/customers",
         headers=bearer(token),
-        json={"username": "acme", "company_name": "Acme"},
+        json={"email": "acme@example.com", "company_name": "Acme"},
     )
     assert response.status_code == 403
     assert response.json()["code"] == "admin_role_required"
@@ -141,15 +141,15 @@ async def test_login_errors_are_generic_and_lockout_is_429(
     await world.active_customer()
     for _ in range(world.policy.max_failures_per_user):
         response = await client.post(
-            "/api/v1/customer/auth/login", json={"username": "acme", "password": "nope"}
+            "/api/v1/customer/auth/login", json={"email": "acme@example.com", "password": "nope"}
         )
         assert response.status_code == 401
         assert response.json() == {
             "code": "invalid_credentials",
-            "message": "Invalid username or password.",
+            "message": "Invalid email or password.",
         }
     locked = await client.post(
-        "/api/v1/customer/auth/login", json={"username": "acme", "password": PASSWORD}
+        "/api/v1/customer/auth/login", json={"email": "acme@example.com", "password": PASSWORD}
     )
     assert locked.status_code == 429
     assert locked.json()["code"] == "too_many_attempts"
@@ -159,7 +159,7 @@ async def test_refresh_and_logout(client: httpx.AsyncClient, world: World) -> No
     await world.active_customer()
     login = (
         await client.post(
-            "/api/v1/customer/auth/login", json={"username": "acme", "password": PASSWORD}
+            "/api/v1/customer/auth/login", json={"email": "acme@example.com", "password": PASSWORD}
         )
     ).json()
     refreshed = await client.post(
@@ -198,7 +198,7 @@ async def test_admin_customer_management_endpoints(client: httpx.AsyncClient, wo
         await client.post(
             "/api/v1/admin/customers",
             headers=bearer(token),
-            json={"username": "acme", "company_name": "Acme"},
+            json={"email": "acme@example.com", "company_name": "Acme"},
         )
     ).json()
     cid = created["customer"]["id"]
@@ -222,10 +222,10 @@ async def test_admin_customer_management_endpoints(client: httpx.AsyncClient, wo
     dup = await client.post(
         "/api/v1/admin/customers",
         headers=bearer(token),
-        json={"username": "ACME", "company_name": "Other"},
+        json={"email": "ACME@example.com", "company_name": "Other"},
     )
     assert dup.status_code == 409
-    assert dup.json()["code"] == "username_taken"
+    assert dup.json()["code"] == "email_taken"
 
     reset = await client.post(
         f"/api/v1/admin/customers/{cid}/reset-credential", headers=bearer(token)

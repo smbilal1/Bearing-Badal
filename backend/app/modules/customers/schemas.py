@@ -3,6 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from app.modules.customers.access import AccessStatus
 from app.modules.customers.admin_service import SetupCode
 from app.modules.customers.models import Customer
 
@@ -10,44 +11,69 @@ from app.modules.customers.models import Customer
 
 
 class CustomerMeOut(BaseModel):
-    """What a customer sees about themselves. No admin notes, no credential state."""
+    """What a customer sees about themselves. No admin notes, no credential state.
 
-    model_config = ConfigDict(from_attributes=True)
+    access_status is "trial" until an admin approves the account, then "approved". During the
+    trial, show the user when it ends (trial_ends_at).
+    """
 
     id: uuid.UUID
-    username: str
-    company_name: str
+    email: str
+    phone: str | None
+    company_name: str | None
     contact_name: str | None
-    email: str | None
+    access_status: AccessStatus
+    trial_ends_at: datetime | None
+
+    @classmethod
+    def from_model(cls, customer: Customer, status: AccessStatus) -> "CustomerMeOut":
+        return cls(
+            id=customer.id,
+            email=customer.email,
+            phone=customer.phone_e164,
+            company_name=customer.company_name,
+            contact_name=customer.contact_name,
+            access_status=status,
+            trial_ends_at=customer.trial_ends_at if customer.approved_at is None else None,
+        )
 
 
 # --- Admin audience ----------------------------------------------------------------------
 
 
 class CustomerCreateIn(BaseModel):
-    username: str = Field(min_length=3, max_length=64, examples=["acme.traders"])
-    company_name: str = Field(min_length=1, max_length=200)
+    """The customer logs in with this email after choosing a password with the setup code."""
+
+    email: EmailStr = Field(examples=["buyer@company.com"])
+    company_name: str | None = Field(default=None, max_length=200)
     contact_name: str | None = Field(default=None, max_length=200)
-    email: EmailStr | None = None
+    phone: str | None = Field(default=None, min_length=8, max_length=24)
     notes: str | None = Field(default=None, max_length=2000)
 
 
 class CustomerUpdateIn(BaseModel):
-    """Only the fields sent are changed."""
+    """Only the fields sent are changed. Changing the email changes the customer's login."""
 
-    company_name: str | None = Field(default=None, min_length=1, max_length=200)
-    contact_name: str | None = Field(default=None, max_length=200)
     email: EmailStr | None = None
+    phone: str | None = Field(default=None, min_length=8, max_length=24)
+    company_name: str | None = Field(default=None, max_length=200)
+    contact_name: str | None = Field(default=None, max_length=200)
     notes: str | None = Field(default=None, max_length=2000)
 
 
 class CustomerAdminOut(BaseModel):
     id: uuid.UUID
-    username: str
-    company_name: str
+    email: str
+    phone: str | None
+    company_name: str | None
     contact_name: str | None
-    email: str | None
     notes: str | None
+    # approved | trial | trial_expired (blocked until approved) | deactivated
+    access_status: AccessStatus
+    signed_up: bool  # True: self sign-up; False: created by an admin
+    email_verified_at: datetime | None
+    trial_ends_at: datetime | None
+    approved_at: datetime | None
     is_active: bool
     has_password: bool
     setup_pending: bool
@@ -56,14 +82,19 @@ class CustomerAdminOut(BaseModel):
     updated_at: datetime
 
     @classmethod
-    def from_model(cls, customer: Customer) -> "CustomerAdminOut":
+    def from_model(cls, customer: Customer, status: AccessStatus) -> "CustomerAdminOut":
         return cls(
             id=customer.id,
-            username=customer.username,
+            email=customer.email,
+            phone=customer.phone_e164,
             company_name=customer.company_name,
             contact_name=customer.contact_name,
-            email=customer.email,
             notes=customer.notes,
+            access_status=status,
+            signed_up=customer.created_by is None and customer.email_verified_at is not None,
+            email_verified_at=customer.email_verified_at,
+            trial_ends_at=customer.trial_ends_at,
+            approved_at=customer.approved_at,
             is_active=customer.is_active,
             has_password=customer.password_hash is not None,
             setup_pending=customer.setup_code_hash is not None,

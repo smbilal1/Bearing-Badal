@@ -19,6 +19,7 @@ from app.modules.auth.admin_service import AdminAccountService
 from app.modules.auth.passwords import PasswordHasher
 from app.modules.auth.repository import AdminRepository, AuthSessionRepository
 from app.modules.auth.service import AuthPolicy, AuthService
+from app.modules.auth.signup import SignupPolicy, SignupService
 from app.modules.auth.tokens import TokenHasher
 from app.modules.availability.repository import AvailabilityRepository
 from app.modules.availability.service import AvailabilityPolicy, AvailabilityService
@@ -28,7 +29,11 @@ from app.modules.catalog.import_service import CatalogImportService
 from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.service import CatalogService
 from app.modules.customers.admin_service import CustomerAdminService
-from app.modules.customers.repository import CustomerPhoneRepository, CustomerRepository
+from app.modules.customers.repository import (
+    CustomerPhoneRepository,
+    CustomerRepository,
+    PendingSignupRepository,
+)
 from app.modules.customers.service import CustomerService
 from app.modules.notifications.repository import OutboxRepository
 from app.modules.notifications.service import OutboxDispatcher, OutboxPolicy
@@ -61,6 +66,20 @@ def build_auth_service(session: AsyncSession, settings: Settings) -> AuthService
         passwords=password_hasher(),
         tokens=TokenHasher(settings.token_hash_pepper.get_secret_value()),
         policy=AuthPolicy.from_settings(settings),
+    )
+
+
+def build_signup_service(session: AsyncSession, settings: Settings) -> SignupService:
+    return SignupService(
+        uow=session,
+        customers=CustomerRepository(session),
+        pending=PendingSignupRepository(session),
+        outbox=OutboxRepository(session),
+        limiter=build_rate_limiter(session),
+        passwords=password_hasher(),
+        tokens=TokenHasher(settings.token_hash_pepper.get_secret_value()),
+        auth=build_auth_service(session, settings),
+        policy=SignupPolicy.from_settings(settings),
     )
 
 
@@ -133,7 +152,6 @@ def build_quote_service(session: AsyncSession, settings: Settings) -> QuoteServi
         quotes=QuoteRepository(session),
         availability=build_availability_service(session, settings),
         customers=CustomerRepository(session),
-        supplier_emails=SupplierEmailRepository(session),
         outbox=OutboxRepository(session),
         notifications=QuoteNotificationConfig(
             business_inbox=[inbox] if inbox else [], timezone=settings.business_timezone

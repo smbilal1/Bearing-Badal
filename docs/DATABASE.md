@@ -72,20 +72,41 @@ Types: `uuid`, `text`, `int`, `bool`, `timestamptz`, `jsonb`. `citext` = case-in
 | Column | Type | Notes |
 |---|---|---|
 | id | uuid PK | |
-| username | citext, unique, not null | issued by admin |
-| company_name | text, not null | |
+| email | citext, unique, not null | **the login** (changed 2026-10-25; the `username` column was dropped) |
+| phone_e164 | text, null | contact number from sign-up, not verified; CHECK E.164 format |
+| company_name | text, null | optional (sign-up does not ask for it) |
 | contact_name | text | |
-| email | citext | optional contact email |
 | password_hash | text, null | argon2; NULL until the customer sets it, and after an admin reset |
 | setup_code_hash | text, null | argon2 hash of the one-time setup code (see note) |
 | setup_code_expires_at | timestamptz, null | default 7 days after issue |
+| email_verified_at | timestamptz, null | set when a self sign-up verifies its email code |
+| trial_ends_at | timestamptz, null | self sign-up: verification time + 7 days; NULL for admin-created customers |
+| approved_at / approved_by | timestamptz / uuid FK → admins, null | admin approval; admin-created customers are approved at creation |
 | is_active | bool, not null, default true | FR-AUTH-2 |
 | deactivated_at | timestamptz | |
 | notes | text | admin-only |
-| created_by | uuid FK → admins | |
+| created_by | uuid FK → admins, null | NULL for self sign-up |
 | created_at / updated_at | timestamptz | |
 
-> **First login (Q1 option c, hardened):** plain option (c) lets whoever knows a username claim the account first. Instead, creating a customer (or an admin reset) issues a **one-time setup code** (e.g. `K7QM-3XPA-W9TD`), shown to the admin once and stored only as a hash. The customer enters username + setup code + a new password; the code is then cleared. Wrong codes count toward the same lockout as wrong passwords. If Q1 resolves to (a) or (b), only these credential columns change.
+> **Access rule (BR-2 as changed 2026-10-25):** a customer may use the app when `is_active AND (approved_at IS NOT NULL OR trial_ends_at > now())`. Expiry is computed, never stored. The rule is applied in the request guard's SQL (every request), in login, set-password and token refresh (`app/modules/customers/access.py`). The WhatsApp bot must apply it too.
+>
+> **First login for admin-created customers (Q1 option c, hardened):** creating a customer (or an admin reset) issues a **one-time setup code** (e.g. `K7QM-3XPA-W9TD`), shown to the admin once and stored only as a hash. The customer enters email + setup code + a new password; the code is then cleared. Wrong codes count toward the same lockout as wrong passwords.
+
+**`pending_signups`** (self sign-ups waiting for their email code; added 2026-10-25)
+
+| Column | Type | Notes |
+|---|---|---|
+| id | uuid PK | |
+| email | citext, unique, not null | one pending sign-up per email; signing up again replaces it |
+| phone_e164 | text, not null | CHECK E.164 format |
+| password_hash | text, not null | argon2, computed at sign-up |
+| code_hash | text, not null | HMAC-SHA256(pepper, email + 6-digit code) |
+| code_expires_at | timestamptz, not null | 10 minutes after sending; indexed (purge) |
+| attempts | int, not null, default 0 | wrong codes; the code stops working after 5 |
+| last_sent_at | timestamptz, not null | resend cooldown (60 s) |
+| created_at / updated_at | timestamptz | |
+
+The customer row is created only when the code is verified (verify also requires the sign-up password, so a re-submitted sign-up by someone else cannot hijack the code). Rows whose code expired more than a day ago are purged by the worker's housekeeping. The code email goes through `outbox` (kind `signup_code`, no `quote_id`); never show those rows to admins.
 
 **`customer_phones`** (WhatsApp identities; supports Q5: several numbers per customer)
 
@@ -220,7 +241,9 @@ Indexes: `(customer_id, option_id, created_at desc)` for probing detection; `(cr
 | quantity | int, not null | CHECK > 0 |
 | channel | text, not null | `app` / `whatsapp` |
 | status | text, not null, default `'requested'` | CHECK in (`requested`, `quoted`, `closed`, `cancelled`) |
-| is_backorder | bool, not null, default false | true if requested while unavailable (Q2) |
+| is_backorder | bool, not null, default false | an **order request**: not available in that quantity, and the customer agreed that we order it (changed 2026-10-25; such a request is refused without consent) |
+| reply_via | text, not null | `email` / `whatsapp`: how the customer wants our reply (added 2026-10-25). Different from `channel`, which is where the request came from |
+| reply_to | text, not null | the email address or phone number at request time |
 | customer_note | text | FR-Q-8 (could) |
 | idempotency_key | text, not null | app: header value; WhatsApp: inbound message ID |
 | **snapshot_bearing_number** | text, not null | copied at creation |
@@ -257,7 +280,7 @@ Index: `(quote_id, created_at)`.
 |---|---|---|
 | id | uuid PK | |
 | channel | text, not null | CHECK in (`email`, `whatsapp`) |
-| kind | text, not null | e.g. `quote_internal`, `quote_supplier`, `wa_reply`; later others |
+| kind | text, not null | e.g. `quote_internal`, `signup_code`; later others. `quote_supplier` rows exist only from before 2026-10-25 (supplier emails turned off; migration 0007 marked unsent ones failed) |
 | quote_id | uuid FK → quote_requests, null | set for quote emails |
 | payload | jsonb, not null | channel-specific, rendered at creation so later template changes do not alter history. Email: `{to:[…], cc:[…], subject, body_text, body_html}`. WhatsApp: `{to_phone, type, text \| template}` |
 | status | text, not null, default `'pending'` | CHECK in (`pending`, `sending`, `sent`, `failed`) |
@@ -267,9 +290,9 @@ Index: `(quote_id, created_at)`.
 | last_error | text | visible to admin (FR-ADM-7) |
 | provider_message_id | text | email provider ID or Meta's outbound `wamid`, filled after sending |
 | created_at / sent_at | timestamptz | |
-| **unique** | `(quote_id, kind)` where `quote_id is not null` | one internal + one supplier email per quote; blocks duplicates |
+| **unique** | `(quote_id, kind)` where `quote_id is not null` | at most one email of each kind per quote; blocks duplicates |
 
-The supplier email is **one row** addressed To/Cc all active `supplier_emails` of that supplier (FR-MAIL-5), not one row per address.
+Since 2026-10-25 a quote has only the `quote_internal` email; supplier emails are no longer sent (`supplier_emails` stays as contact data).
 
 Partial index: `(next_attempt_at) WHERE status IN ('pending', 'sending')`. Worker claim and resend rules: see §6.
 
@@ -357,12 +380,12 @@ Query shape: normalise the user's term the same way as `number_normalized`, then
 | Rule | Database support |
 |---|---|
 | BR-1 no stock to customers | Separate `option_stock` table; customer repositories never join it; `availability_checks.is_available` is not exposed beyond Yes/No to the requester. |
-| BR-2 approved customers only | `customers.is_active`, `customer_phones.is_active`; checked on every request; `auth_sessions.revoked_at`. |
-| BR-3 emails to us and supplier | `outbox` rows created in the same transaction as the quote; `unique (quote_id, kind)`. |
+| BR-2 approved (or in-trial) customers only | `customers.is_active`, `approved_at`, `trial_ends_at` (access rule above), `customer_phones.is_active`; checked on every request; `auth_sessions.revoked_at`. |
+| BR-3 email to us | `outbox` row created in the same transaction as the quote; `unique (quote_id, kind)`. |
 | BR-5 own history only | All customer reads filter `customer_id`; index `(customer_id, created_at)`. |
 | FR-Q-4 idempotency | `unique (customer_id, idempotency_key)`; `whatsapp_messages.wa_message_id` unique. |
 | FR-AV-4 anti-probing | `availability_checks` (including quote-time re-checks, `source = 'quote'`) + `rate_limit_counters`. |
-| Q2 backorder | `quote_requests.is_backorder`. |
+| Q2 / FR-AV-6 order requests | `quote_requests.is_backorder` (only with the customer's consent). |
 
 ## 6. Transactions & Concurrency
 
@@ -415,7 +438,7 @@ Step-to-phase mapping: see [BACKEND_PLAN.md](BACKEND_PLAN.md).
 | Open item | Schema impact |
 |---|---|
 | Q1 login method | Implemented as (c) with a one-time setup code (`setup_code_hash`, `setup_code_expires_at`). Another choice changes only the credential columns on `customers`. |
-| Q2 quote when unavailable | Already covered by `is_backorder`; if rejected, the column simply stays false. |
+| Q2 quote when unavailable | Resolved 2026-10-25: `is_backorder` marks an order request the customer agreed to. |
 | Q5 several users per customer company | Today: one customer = one login, but several WhatsApp numbers. If real multi-user is needed, add `customer_users` and move credentials and sessions there. |
 | Q6 several suppliers per option | Replace `bearing_options.supplier_id` with an `option_suppliers` join table and send one email per supplier. |
 | Q7 stock source | If synced from an ERP: add `external_ref` on `bearing_options` and a sync log; `option_stock` stays as is. |

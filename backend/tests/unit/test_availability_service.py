@@ -86,7 +86,7 @@ async def test_per_option_daily_limit(world: World) -> None:
 
     # Other options and other customers are unaffected; the budget resets the next day.
     assert await check(world, customer.id, other.option.id, 1) is True
-    someone_else = await world.active_customer(username="other")
+    someone_else = await world.active_customer(email="other@example.com")
     assert await check(world, someone_else.id, option.option.id, 1) is True
     world.clock.advance(days=1)
     assert await check(world, customer.id, option.option.id, 1) is True

@@ -45,10 +45,18 @@ class Settings(BaseSettings):
     # A rotated refresh token presented again within this window is refused without revoking
     # the session family (two parallel refreshes from one app); later reuse revokes it.
     refresh_reuse_grace_seconds: int = 30
-    login_max_failures: int = 5  # per username, per lockout window
+    login_max_failures: int = 5  # per account, per lockout window
     login_ip_max_failures: int = 50  # per client IP, per lockout window
     login_lockout_minutes: int = 15
     setup_code_ttl_days: int = 7
+
+    # Self sign-up: email code, then a trial until an admin approves the account.
+    trial_days: int = 7
+    signup_code_ttl_minutes: int = 10
+    signup_code_max_attempts: int = 5  # wrong codes before the code stops working
+    signup_resend_cooldown_seconds: int = 60
+    signup_codes_per_email_per_hour: int = 5
+    signups_per_ip_per_hour: int = 20
 
     # Availability anti-probing (FR-AV-3, FR-AV-4). A quote's server-side re-check counts too,
     # so each quote uses two of the per-option checks (one check + one re-check).

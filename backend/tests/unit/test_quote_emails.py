@@ -1,10 +1,6 @@
 from datetime import UTC, datetime
 
-from app.modules.notifications.emails import (
-    QuoteEmailContext,
-    quote_internal_email,
-    quote_supplier_email,
-)
+from app.modules.notifications.emails import QuoteEmailContext, quote_internal_email
 from tests.br1 import assert_no_stock_leak
 
 
@@ -19,9 +15,13 @@ def context(**overrides: object) -> QuoteEmailContext:
         "type": "2RS",
         "supplier": "Karachi Bearing House",
         "customer_company": "Acme Traders",
+        "customer_email": "buyer@acme.example",
         "customer_contact": "Ali",
         "is_backorder": False,
         "customer_note": None,
+        "reply_via": "email",
+        "reply_to": "buyer@acme.example",
+        "customer_phone": "+923001234567",
     }
     values.update(overrides)
     return QuoteEmailContext(**values)  # type: ignore[arg-type]
@@ -29,18 +29,22 @@ def context(**overrides: object) -> QuoteEmailContext:
 
 def test_contents_and_business_time_zone() -> None:
     """FR-MAIL-1 fields; times in the business time zone (UTC+5 for Asia/Karachi)."""
-    email = quote_supplier_email(
-        context(), to=["s@x.example"], cc=["c@x.example"], timezone="Asia/Karachi"
-    )
-    assert email["to"] == ["s@x.example"] and email["cc"] == ["c@x.example"]
-    assert email["subject"] == "Request for quotation QR-000042: 6205-2RS x 50"
+    email = quote_internal_email(context(), to=["in@x.example"], timezone="Asia/Karachi")
+    assert email["to"] == ["in@x.example"] and email["cc"] == []
+    assert email["subject"] == "Quote request QR-000042: 6205-2RS x 50 (reply via Email)"
     for expected in (
         "QR-000042",
+        "Quote request",
         "Acme Traders (Ali)",
+        "buyer@acme.example",
+        "+923001234567",
+        "Email: buyer@acme.example",
         "6205-2RS",
         "SKF",
         "2RS",
         "50",
+        "Karachi Bearing House",
+        "In stock",
         "Mobile app",
     ):
         assert expected in email["body_text"]
@@ -61,10 +65,19 @@ def test_html_is_escaped_and_subject_is_one_line() -> None:
     assert "Customer note" in email["body_text"]
 
 
-def test_supplier_email_has_no_internal_details() -> None:
-    """FR-MAIL-2: no backorder flag, no customer note, no other data."""
-    ctx = context(is_backorder=True, customer_note="Our margin is thin")
-    supplier = quote_supplier_email(ctx, to=["s@x.example"], cc=[], timezone="UTC")
-    internal = quote_internal_email(ctx, to=["in@x.example"], timezone="UTC")
-    assert "backorder" in internal["body_text"] and "Our margin" in internal["body_text"]
-    assert "backorder" not in supplier["body_text"] and "Our margin" not in supplier["body_text"]
+def test_order_request_states_the_customers_consent() -> None:
+    ctx = context(is_backorder=True, reply_via="whatsapp", reply_to="+923001234567")
+    email = quote_internal_email(ctx, to=["in@x.example"], timezone="UTC")
+    assert email["subject"] == "Order request QR-000042: 6205-2RS x 50 (reply via WhatsApp)"
+    body = email["body_text"]
+    assert "agreed that we order it" in body
+    assert "Not in stock" in body
+    assert "WhatsApp: +923001234567" in body
+    assert_no_stock_leak(email)
+
+
+def test_signed_up_customer_without_company_is_shown_by_email() -> None:
+    email = quote_internal_email(
+        context(customer_company=None, customer_contact=None), to=["in@x.example"], timezone="UTC"
+    )
+    assert "buyer@acme.example" in email["body_text"]

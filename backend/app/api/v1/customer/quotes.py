@@ -30,16 +30,25 @@ async def create_quote(
     principal: CustomerPrincipal = Depends(get_current_customer),
     quotes: QuoteService = Depends(get_quote_service),
 ) -> QuoteCustomerOut:
-    """201 with the new quote. A retry with the same Idempotency-Key returns the original
-    quote with 200 instead of creating a second one; the same key with a different option or
-    quantity is a 409 `idempotency_key_reused`. Availability is re-checked on the server;
-    if not available the quote is still created, with `is_backorder: true`."""
+    """201 with the new request; the business inbox is emailed with the customer's reply
+    choice (`reply_via`: `email` or `whatsapp`).
+
+    - Availability is re-checked on the server. If the quantity is **not available**, the
+      request is refused with 409 `order_consent_required`, unless `order_consent` is true
+      (the customer agreed that we order it for them); then it is created with
+      `is_backorder: true`.
+    - `reply_via: whatsapp` needs a phone number on the account (422 `phone_required`).
+    - A retry with the same Idempotency-Key returns the original request with 200 instead of
+      creating a second one; the same key with a different option, quantity or reply_via is
+      a 409 `idempotency_key_reused`."""
     result = await quotes.create_quote(
         customer_id=principal.customer_id,
         option_id=body.option_id,
         quantity=body.quantity,
         idempotency_key=idempotency_key,
         channel="app",
+        reply_via=body.reply_via,
+        order_consent=body.order_consent,
         note=body.note,
     )
     if not result.created:

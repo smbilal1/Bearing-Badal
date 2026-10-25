@@ -83,8 +83,8 @@ A single stack shared between admin panel and public website is preferred; the p
 | ID | Rule |
 |---|---|
 | BR-1 | Customers **never** see a stock quantity: not in any API response, error message, log exposed to clients, WhatsApp message or app screen. Only `available: true/false` for a requested quantity. |
-| BR-2 | Only admin-approved, active customers can use the app or WhatsApp bot. No public sign-up. |
-| BR-3 | Every quote request is emailed to **us and the correct supplier** automatically. |
+| BR-2 | Only active customers who are admin-approved, or within their sign-up trial, can use the app or WhatsApp bot. *Changed 2026-10-25: self sign-up with a 7-day trial (FR-AUTH-9); previously no public sign-up.* |
+| BR-3 | Every quote request is emailed to **us** (the business inbox) automatically, with the customer's chosen reply channel. *Changed 2026-10-25: suppliers are no longer emailed; we contact them ourselves.* |
 | BR-4 | The WhatsApp bot offers fixed choices only; unrecognised input → short help + menu, never a guess. |
 | BR-5 | A customer sees only **their own** quote requests. |
 
@@ -96,7 +96,7 @@ A single stack shared between admin panel and public website is preferred; the p
 
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-AUTH-1 | Accounts are created only by an admin. No public registration endpoint. | M |
+| FR-AUTH-1 | Accounts are created by an admin, or by self sign-up (FR-AUTH-9). Customers log in with their email. *Changed 2026-10-25; previously admin-only with usernames.* | M |
 | FR-AUTH-2 | Admin can activate/deactivate a customer at any time; deactivation takes effect on the next request (tokens revoked/checked server-side) and blocks WhatsApp too. | M |
 | FR-AUTH-3 | Mobile sessions are long-lived (user stays logged in until explicit logout) via short-lived access token + rotating refresh token, stored in OS secure storage. | M |
 | FR-AUTH-4 | Admin can revoke all sessions/devices of a customer. | S |
@@ -104,6 +104,7 @@ A single stack shared between admin panel and public website is preferred; the p
 | FR-AUTH-6 | Passwords/access codes stored hashed (argon2/bcrypt), never retrievable. | M |
 | FR-AUTH-7 | Admin accounts are separate from customer accounts, with their own login; role-based access (`admin`, optionally `staff` with fewer rights). | M |
 | FR-AUTH-8 | Login method per **Q1** (§10). Design the auth layer so the credential scheme can change without touching the rest of the API. | M |
+| FR-AUTH-9 | **Self sign-up** (added 2026-10-25): email, phone number and password; a one-time code is emailed and the account is created once the code is verified. Each new account gets a **7-day trial** with full access; an admin approves it during or after the trial, and an unapproved account is blocked once the trial ends. The email should be a company email, but this is not checked yet (later). The phone number is contact info now and may be used for phone OTP later. | M |
 
 ### 5.2 Catalog Search & Browse
 
@@ -126,7 +127,7 @@ A single stack shared between admin panel and public website is preferred; the p
 | FR-AV-3 | Quantity validated (integer, ≥1, upper bound). | M |
 | FR-AV-4 | **Anti-probing:** repeated quantity checks could let a customer binary-search the true stock. Rate-limit availability checks per customer per option and per day, and log unusual patterns for admin review. | M |
 | FR-AV-5 | Every availability check is recorded (customer, option, qty, result, channel, time) for analytics and FR-AV-4. | M |
-| FR-AV-6 | If unavailable: behaviour per **Q2** (plain "Not available" vs. "Request quote anyway, longer lead time"). | M |
+| FR-AV-6 | If unavailable: show "Not available in this quantity, but we can order it for you". Only if the customer agrees is an **order request** created (with their consent recorded); otherwise nothing is created. *Changed 2026-10-25; previously a backorder quote was created without asking.* | M |
 
 ### 5.4 Quote Requests
 
@@ -136,11 +137,12 @@ A single stack shared between admin panel and public website is preferred; the p
 | FR-Q-2 | The server **re-checks availability** at request time; client-supplied "available" is never trusted. | M |
 | FR-Q-3 | Request is persisted with a human-friendly reference (e.g. `QR-000123`), customer, option, quantity, channel (`app`/`whatsapp`), timestamps. | M |
 | FR-Q-4 | Idempotency: double-tap or retry must not create duplicate requests (idempotency key from client; WhatsApp message ID for the bot). | M |
-| FR-Q-5 | On creation, an email goes to **us** and to the **supplier of the chosen option** (see §6). | M |
+| FR-Q-5 | On creation, an email goes to **us** (see §6). *Changed 2026-10-25: no supplier email.* | M |
 | FR-Q-6 | Status lifecycle: `requested → quoted → closed`; optional `cancelled`. Admin can change status; every change is timestamped and attributed. | M |
 | FR-Q-7 | Customer sees own request history with status; cannot see others' (BR-5). | M |
 | FR-Q-8 | Optional free-text note from customer on the request (app only; WhatsApp skip in v1). | C |
 | FR-Q-9 | Notify customer when status changes (in-app now; push / WhatsApp message later). | C |
+| FR-Q-10 | The customer chooses how we reply: **email** (to the account email) or **WhatsApp** (to the account phone number). Stored on the request with the address at request time and shown in our email; our team replies manually. *Added 2026-10-25.* | M |
 
 ### 5.5 WhatsApp Channel
 
@@ -180,11 +182,11 @@ Delivered as a web admin panel in `frontend/` (assumption — confirm).
 
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-MAIL-1 | On every quote request, send one email to the business inbox and one to the supplier, containing: reference, customer name/company, bearing number, option (type/brand), quantity, channel, timestamp. | M |
-| FR-MAIL-2 | Supplier email must **never** contain stock counts or other customers' data. | M |
+| FR-MAIL-1 | On every quote request, send one email to the business inbox containing: reference, request type (quote request when in stock / order request with the customer's consent when not), customer name/company, email and phone, reply channel and address, bearing number, option (type/brand/supplier), quantity, channel, timestamp. *Changed 2026-10-25; previously also one to the supplier.* | M |
+| FR-MAIL-2 | No email may contain stock counts or other customers' data. *Changed 2026-10-25: supplier emails are no longer sent.* | M |
 | FR-MAIL-3 | Send through a transactional provider (SES, Resend, Postmark, etc. — pick one) with async client; SPF/DKIM configured on the sending domain. | M |
 | FR-MAIL-4 | Delivery via outbox + worker with retry/backoff; failures visible to admin; request is never lost because email failed. | M |
-| FR-MAIL-5 | If a supplier has multiple addresses, all are notified (To/Cc configurable). | S |
+| FR-MAIL-5 | ~~If a supplier has multiple addresses, all are notified (To/Cc configurable).~~ *Changed 2026-10-25: suppliers are not emailed; their addresses are kept as contact data.* | S |
 
 ## 7. Data Model (initial sketch)
 
@@ -220,7 +222,7 @@ From the source document:
 | # | Question | Impact | Suggested default |
 |---|---|---|---|
 | Q1 | Login method: (a) username + password/code, (b) single unique code, (c) username only, customer sets own password on first login | Auth design, security | **(c)** — best balance; (b) is weakest (a leaked code = full access). Whatever is chosen, support admin reset. |
-| Q2 | On insufficient stock: just "Not available", or also "Request quote anyway (longer lead time)"? | Flow, email wording, status | Offer the "quote anyway" option, flagged on the request as `backorder` — no lost sales; never reveals a number. |
+| Q2 | On insufficient stock: just "Not available", or also "Request quote anyway (longer lead time)"? | Flow, email wording, status | Offer the "quote anyway" option, flagged on the request as `backorder` — no lost sales; never reveals a number. **Resolved 2026-10-25:** offer "we can order it for you"; an order request is created only with the customer's explicit consent (FR-AV-6). |
 | Q3 | How do customers get access: direct contact, or "Request access" form? | Extra endpoint + admin inbox | Direct contact for v1; add form later (FR-ADM-9). |
 
 Raised by this review (not in source):
@@ -258,7 +260,7 @@ Raised by this review (not in source):
 
 1. A customer searching `6205` sees all options grouped under that bearing; no response field anywhere contains a stock number.
 2. Checking qty 50 with 80 in stock → "Available"; qty 100 → "Not available in that quantity" (or the Q2 variant). Responses are identical in shape and do not differ in any hint of quantity.
-3. Requesting a quote creates exactly one record even if the request is sent twice; both emails are queued; the request exists even if the email provider is down, and the emails are delivered after recovery.
+3. Requesting a quote creates exactly one record even if the request is sent twice; the email to us is queued; the request exists even if the email provider is down, and the email is delivered after recovery.
 4. A deactivated customer's next app request and next WhatsApp message are both refused.
 5. Customer A cannot retrieve customer B's request by ID (returns 404).
 6. WhatsApp message from an unknown number gets only the no-access reply; invalid input returns help + menu; duplicate webhook delivery does not duplicate actions.

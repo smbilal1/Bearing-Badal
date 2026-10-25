@@ -17,7 +17,8 @@ async def check_availability(
     availability: AvailabilityService = Depends(get_availability_service),
 ) -> AvailabilityCustomerOut:
     """Checks are limited per option and per day (429 `availability_limit_reached`).
-    Not available is a normal answer (`available: false`): a quote can still be requested."""
+    Not available is a normal answer (`available: false`): the app then offers "we can
+    order it for you", and the request is sent with `order_consent: true`."""
     available = await availability.check(
         customer_id=principal.customer_id,
         option_id=body.option_id,

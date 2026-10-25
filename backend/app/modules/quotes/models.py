@@ -25,6 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 QUOTE_STATUSES = ("requested", "quoted", "closed", "cancelled")
+REPLY_CHANNELS = ("email", "whatsapp")
 
 
 class QuoteRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -35,6 +36,7 @@ class QuoteRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("quantity > 0", name="quantity_positive"),
         CheckConstraint("channel IN ('app', 'whatsapp')", name="channel"),
         CheckConstraint("status IN ('requested', 'quoted', 'closed', 'cancelled')", name="status"),
+        CheckConstraint("reply_via IN ('email', 'whatsapp')", name="reply_via"),
         Index("ix_quote_requests_customer_created", "customer_id", text("created_at DESC")),
         Index("ix_quote_requests_status_created", "status", text("created_at DESC")),
         Index("ix_quote_requests_supplier_created", "supplier_id", text("created_at DESC")),
@@ -51,7 +53,12 @@ class QuoteRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     quantity: Mapped[int]
     channel: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="requested")
-    is_backorder: Mapped[bool] = mapped_column(server_default=false())  # Q2
+    # Not available in that quantity when requested, and the customer asked us to order it
+    # (changed 2026-10-25: needs the customer's explicit consent; previously set automatically).
+    is_backorder: Mapped[bool] = mapped_column(server_default=false())
+    # How the customer wants our reply, and where: the email or phone number at request time.
+    reply_via: Mapped[str] = mapped_column(Text)
+    reply_to: Mapped[str] = mapped_column(Text)
     customer_note: Mapped[str | None] = mapped_column(Text)  # FR-Q-8
     idempotency_key: Mapped[str] = mapped_column(Text)
     snapshot_bearing_number: Mapped[str] = mapped_column(Text)

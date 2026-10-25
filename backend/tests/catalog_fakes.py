@@ -196,6 +196,17 @@ class FakeCatalogRepository(CatalogRepository):
             type=o.type,
         )
 
+    async def list_brands_with_options(self) -> list[Brand]:
+        ids = {
+            o.brand_id
+            for o in self.store.options.values()
+            if self._option_ok(o, True, None, None) and self.store.bearings[o.bearing_id].is_active
+        }
+        return sorted(
+            (b for b in self.store.brands.values() if b.id in ids and b.is_active),
+            key=lambda b: b.name.lower(),
+        )
+
     async def options_for_bearings(
         self,
         bearing_ids: Sequence[uuid.UUID],

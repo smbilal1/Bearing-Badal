@@ -1,8 +1,9 @@
 """In-memory fakes of repositories, for service and router tests (ARCHITECTURE.md §7).
 
 They subclass the real repositories so services accept them unchanged, and mirror the
-database rules the services rely on (case-insensitive usernames, unique active phones, the
-active-customer join). Postgres-only behaviour is covered by tests/integration.
+database rules the services rely on (case-insensitive unique emails, unique active phones,
+the customer access rule in the session lookup). Postgres-only behaviour is covered by
+tests/integration.
 """
 
 import uuid
@@ -19,6 +20,7 @@ from app.modules.auth.models import Admin, AuthSession
 from app.modules.auth.passwords import PasswordHasher
 from app.modules.auth.repository import AdminRepository, AuthSessionRepository
 from app.modules.auth.service import AuthPolicy, AuthService
+from app.modules.auth.signup import SignupPolicy, SignupService
 from app.modules.auth.tokens import TokenHasher
 from app.modules.availability.service import AvailabilityPolicy, AvailabilityService
 from app.modules.catalog.admin_repository import OptionAdminRow
@@ -26,9 +28,15 @@ from app.modules.catalog.admin_service import CatalogAdminService
 from app.modules.catalog.import_service import CatalogImportService
 from app.modules.catalog.models import Brand
 from app.modules.catalog.service import CatalogService
+from app.modules.customers.access import AccessStatus, access_status, has_access
 from app.modules.customers.admin_service import CustomerAdminService
-from app.modules.customers.models import Customer, CustomerPhone
-from app.modules.customers.repository import CustomerPhoneRepository, CustomerRepository
+from app.modules.customers.models import Customer, CustomerPhone, PendingSignup
+from app.modules.customers.repository import (
+    EMAIL_TAKEN,
+    CustomerPhoneRepository,
+    CustomerRepository,
+    PendingSignupRepository,
+)
 from app.modules.customers.service import CustomerService
 from app.modules.notifications.service import OutboxDispatcher, OutboxPolicy
 from app.modules.quotes.admin_service import QuoteAdminService
@@ -77,6 +85,14 @@ TEST_OUTBOX = OutboxPolicy(
     send_timeout_seconds=5,
 )
 BUSINESS_INBOX = "sales@example.com"
+TEST_SIGNUP = SignupPolicy(
+    trial=timedelta(days=7),
+    code_ttl=timedelta(minutes=10),
+    max_attempts=5,
+    resend_cooldown=timedelta(seconds=60),
+    codes_per_email_per_hour=5,
+    signups_per_ip_per_hour=20,
+)
 
 
 class Clock:
@@ -123,24 +139,68 @@ class FakeCustomerRepository(CustomerRepository):
     async def get(self, customer_id: uuid.UUID) -> Customer | None:
         return self.rows.get(customer_id)
 
-    async def get_by_username(self, username: str) -> Customer | None:
-        return next((c for c in self.rows.values() if c.username.lower() == username.lower()), None)
+    async def get_by_email(self, email: str) -> Customer | None:
+        return next((c for c in self.rows.values() if c.email.lower() == email.lower()), None)
+
+    def _check_unique_emails(self, rows: list[Customer]) -> None:
+        emails = [c.email.lower() for c in rows]
+        if len(emails) != len(set(emails)):
+            raise ConflictError(EMAIL_TAKEN, code="email_taken")
 
     async def add(self, customer: Customer) -> None:
-        if await self.get_by_username(customer.username):
-            raise ConflictError("This username is already taken.", code="username_taken")
+        self._check_unique_emails([*self.rows.values(), customer])
         self.rows[customer.id] = customer
 
+    async def flush_email_change(self) -> None:
+        self._check_unique_emails(list(self.rows.values()))
+
     async def search(
-        self, *, q: str | None, is_active: bool | None, offset: int, limit: int
+        self,
+        *,
+        q: str | None,
+        status: AccessStatus | None,
+        now: datetime,
+        offset: int,
+        limit: int,
     ) -> tuple[list[Customer], int]:
-        items = [
-            c
-            for c in self.rows.values()
-            if (is_active is None or c.is_active == is_active)
-            and (not q or q.lower() in f"{c.username} {c.company_name}".lower())
-        ]
+        def text(c: Customer) -> str:
+            parts = [c.email, c.company_name, c.contact_name, c.phone_e164]
+            return " ".join(p for p in parts if p)
+
+        items = sorted(
+            (
+                c
+                for c in self.rows.values()
+                if (status is None or access_status(c, now) == status)
+                and (not q or q.lower() in text(c).lower())
+            ),
+            key=lambda c: (c.created_at, c.id),
+            reverse=True,
+        )
         return items[offset : offset + limit], len(items)
+
+
+class FakePendingSignupRepository(PendingSignupRepository):
+    def __init__(self) -> None:
+        self.rows: dict[str, PendingSignup] = {}  # by lower-cased email
+
+    async def get_by_email(self, email: str) -> PendingSignup | None:
+        return self.rows.get(email.lower())
+
+    async def add(self, pending: PendingSignup) -> bool:
+        if pending.email.lower() in self.rows:
+            return False
+        self.rows[pending.email.lower()] = pending
+        return True
+
+    async def delete(self, pending: PendingSignup) -> None:
+        self.rows.pop(pending.email.lower(), None)
+
+    async def purge_expired(self, before: datetime) -> int:
+        expired = [k for k, p in self.rows.items() if p.code_expires_at < before]
+        for key in expired:
+            del self.rows[key]
+        return len(expired)
 
 
 class FakeCustomerPhoneRepository(CustomerPhoneRepository):
@@ -202,7 +262,8 @@ class FakeAuthSessionRepository(AuthSessionRepository):
     ) -> tuple[AuthSession, Customer] | None:
         s = self._live(access_token_hash, now)
         customer = self.customers.rows.get(s.customer_id) if s and s.customer_id else None
-        return (s, customer) if s and customer and customer.is_active else None
+        # Same rule as the SQL: active, and approved or still in the trial.
+        return (s, customer) if s and customer and has_access(customer, now) else None
 
     async def find_admin_session(
         self, access_token_hash: str, now: datetime
@@ -250,6 +311,10 @@ class World:
     rate_limits: FakeRateLimitStore = field(default_factory=FakeRateLimitStore)
     app_settings: FakeAppSettingRepository = field(default_factory=FakeAppSettingRepository)
     catalog: CatalogStore = field(default_factory=CatalogStore)
+    pending_signups: FakePendingSignupRepository = field(
+        default_factory=FakePendingSignupRepository
+    )
+    signup_policy: SignupPolicy = TEST_SIGNUP
     quotes: QuoteStore = field(default_factory=QuoteStore)
     email: FakeEmailSender = field(default_factory=FakeEmailSender)
     availability_policy: AvailabilityPolicy = TEST_AVAILABILITY
@@ -287,7 +352,21 @@ class World:
         )
 
     def customer_service(self) -> CustomerService:
-        return CustomerService(customers=self.customers)
+        return CustomerService(customers=self.customers, clock=self.clock)
+
+    def signup_service(self) -> SignupService:
+        return SignupService(
+            uow=self.uow,
+            customers=self.customers,
+            pending=self.pending_signups,
+            outbox=FakeOutboxRepository(self.quotes),
+            limiter=RateLimiter(self.rate_limits, clock=self.clock),
+            passwords=FAST_PASSWORDS,
+            tokens=self.tokens,
+            auth=self.auth_service(),
+            policy=self.signup_policy,
+            clock=self.clock,
+        )
 
     def admin_account_service(self) -> AdminAccountService:
         return AdminAccountService(
@@ -341,7 +420,6 @@ class World:
             quotes=FakeQuoteRepository(self.quotes, self.customers.rows),
             availability=self.availability_service(),
             customers=self.customers,
-            supplier_emails=FakeSupplierEmailRepository(self.catalog),
             outbox=FakeOutboxRepository(self.quotes),
             notifications=QuoteNotificationConfig(
                 business_inbox=self.business_inbox, timezone="Asia/Karachi"
@@ -407,15 +485,42 @@ class World:
         return supplier
 
     async def active_customer(
-        self, username: str = "acme", password: str = "correct horse battery"
+        self,
+        email: str = "acme@example.com",
+        password: str = "correct horse battery",
+        company_name: str | None = "Acme Traders",
+        phone: str | None = None,
     ) -> Customer:
-        """A customer who has completed first login and has a password."""
+        """An admin-created (so approved) customer who has completed first login."""
         customer, setup = await self.customer_admin_service().create(
-            username=username, company_name="Acme Traders"
+            email=email, company_name=company_name, phone=phone
         )
         await self.auth_service().set_customer_password(
-            username, setup.code, password, client_ip="10.0.0.1"
+            email, setup.code, password, client_ip="10.0.0.1"
         )
+        return customer
+
+    def last_signup_code(self, email: str) -> str:
+        """The code from the newest sign-up email to this address, as the user reads it."""
+        messages = [
+            m
+            for m in self.quotes.outbox.values()
+            if m.kind == "signup_code" and m.payload["to"] == [email.lower()]
+        ]
+        newest = max(messages, key=lambda m: m.created_at)
+        return str(newest.payload["subject"]).rsplit(" ", 1)[-1]
+
+    async def signed_up_customer(
+        self, email: str = "new@company.com", password: str = "trial password 1"
+    ) -> Customer:
+        """A self-signed-up customer: verified, in the trial, not approved."""
+        signups = self.signup_service()
+        await signups.signup(
+            email=email, phone="+923001234567", password=password, client_ip="10.0.0.9"
+        )
+        await signups.verify(email=email, code=self.last_signup_code(email), password=password)
+        customer = await self.customers.get_by_email(email)
+        assert customer is not None
         return customer
 
     async def admin(

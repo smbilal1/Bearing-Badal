@@ -15,7 +15,8 @@ from app.db.base import Base, UUIDPrimaryKeyMixin
 OUTBOX_CHANNELS = ("email", "whatsapp")
 OUTBOX_STATUSES = ("pending", "sending", "sent", "failed")
 KIND_QUOTE_INTERNAL = "quote_internal"
-KIND_QUOTE_SUPPLIER = "quote_supplier"
+KIND_QUOTE_SUPPLIER = "quote_supplier"  # no longer created (2026-10-25); old rows keep it
+KIND_SIGNUP_CODE = "signup_code"  # holds a live code: never show these rows to admins
 
 
 class OutboxMessage(UUIDPrimaryKeyMixin, Base):
@@ -23,7 +24,7 @@ class OutboxMessage(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         CheckConstraint("channel IN ('email', 'whatsapp')", name="channel"),
         CheckConstraint("status IN ('pending', 'sending', 'sent', 'failed')", name="status"),
-        # One internal and one supplier email per quote; blocks duplicates.
+        # At most one email of each kind per quote; blocks duplicates.
         Index(
             "uq_outbox_quote_id_kind",
             "quote_id",
