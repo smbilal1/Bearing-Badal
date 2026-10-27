@@ -2,7 +2,7 @@
 
 Companion to [REQUIREMENTS.md](REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [DATABASE.md](DATABASE.md).
 Status: v0.1 draft. Scope: `backend/` only.
-Progress: **B1 done, B2 done, B3 built, B4 built, self sign-up built, new request flow built** (requirement changes 2026-10-25: FR-AUTH-9, migration 0006; reply channel, order consent, no supplier email, brand list: FR-Q-10, FR-AV-6, migration 0007) (integration tests for B2–B4 pending a Neon test branch; B3's "done when" also needs a real catalog file to settle the bearing-number normaliser; B4 sends email through the fake provider until FR-MAIL-3's provider is chosen; see backend/README.md).
+Progress: **B1 done, B2 done, B3 built, B4 built, self sign-up built, new request flow built** (requirement changes 2026-10-25: FR-AUTH-9, migration 0006; reply channel, order consent, no supplier email, brand list: FR-Q-10, FR-AV-6, migration 0007; 2026-10-27: one search result per bearing + brand, brand and city filters with choices, suppliers hidden from customers: FR-CAT-1/3/4/8, migration 0008) (integration tests for B2–B4 pending a Neon test branch; B3's "done when" also needs a real catalog file to settle the bearing-number normaliser; B4 sends email through the fake provider until FR-MAIL-3's provider is chosen; see backend/README.md).
 
 Each phase ships something that runs and is tested on its own. **Every Must (M) requirement is built in the phase that introduces the feature it protects**: rate limits with their endpoints, admin quote management with quotes. Hardening holds only Should/Could items and launch checks.
 
@@ -135,6 +135,7 @@ Work is not blocked: each item has a default that the plan assumes until you dec
 - Migration step 5: `whatsapp_messages` (inbound), `whatsapp_sessions`.
 - `api/v1/webhooks/whatsapp.py`: verification handshake, `X-Hub-Signature-256` check, persist inbound message (unique `wa_message_id`), return `200` immediately. Webhook rate limit.
 - Inbound worker (ARCH §10 #1, recommended option): claim message → resolve active customer by active phone → unknown/inactive gets the fixed no-access reply only → load session (15-minute idle expiry) → state handler → services → save state + queue reply in `outbox` in one transaction.
+- *Added 2026-10-27:* the bot uses the same customer search (`CatalogService.search`: one result per option, no suppliers), so its option list matches the app's cards.
 - *Added 2026-10-25:* requests from the bot need a `reply_via` (most likely `whatsapp`). `QuoteService` currently takes `reply_to` from `customers.phone_e164`; for the bot it should be the number that sent the message (it may be a `customer_phones` number), so pass it in.
 - `modules/whatsapp/states/`: `MENU`, `AWAIT_SEARCH_TERM`, `AWAIT_OPTION_CHOICE`, `AWAIT_QUANTITY`, `AWAIT_CONFIRM`; `0`/`menu` always returns to the menu; unknown input → help + menu; "My requests" (last N); "reply 9 for more" pagination (FR-WA-10). Domain exceptions mapped to fixed text (ARCH §4.11).
 - `integrations/whatsapp`: `WhatsAppClient` interface, `MetaCloudClient`, `FakeWhatsAppClient`; outbox worker handles `channel = 'whatsapp'`. 24-hour window tracking (last inbound time) and template messages outside it (FR-WA-9).

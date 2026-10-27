@@ -73,6 +73,8 @@ def test_customer_schemas_are_discovered() -> None:
         "BearingOptionCustomerOut",
         "AvailabilityCustomerOut",
         "QuoteCustomerOut",
+        "BearingSearchCustomerOut",
+        "BearingListingCustomerOut",
     } <= names
 
 
@@ -81,11 +83,31 @@ def test_no_customer_schema_has_a_stock_like_field() -> None:
     assert problems == [], f"BR-1: stock-like fields in customer schemas: {problems}"
 
 
+def _supplier_fields(model: type[BaseModel], seen: set[type[BaseModel]]) -> list[str]:
+    if model in seen:
+        return []
+    seen.add(model)
+    problems = []
+    for name, field in model.model_fields.items():
+        if "supplier" in name.lower() or "supplier" in (field.alias or "").lower():
+            problems.append(f"{model.__name__}.{name}")
+        for nested in _nested_models(field.annotation):
+            problems += _supplier_fields(nested, seen)
+    return problems
+
+
+def test_no_customer_schema_shows_the_supplier() -> None:
+    """Suppliers are internal (changed 2026-10-27): customers never see who supplies what."""
+    problems = [p for model in customer_schemas() for p in _supplier_fields(model, set())]
+    assert problems == [], f"supplier fields in customer schemas: {problems}"
+
+
 def test_admin_option_schema_is_caught_by_the_walk() -> None:
     """The check itself works: the admin schema does carry stock."""
     from app.modules.catalog.admin_schemas import BearingDetailAdminOut
 
     assert "BearingOptionAdminOut.stock" in _stock_fields(BearingDetailAdminOut, set())
+    assert "BearingOptionAdminOut.supplier" in _supplier_fields(BearingDetailAdminOut, set())
 
 
 def test_customer_bearing_output_never_contains_seeded_stock() -> None:

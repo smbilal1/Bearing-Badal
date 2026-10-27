@@ -193,6 +193,7 @@ Rotating refresh tokens: on refresh, lock the row (`FOR UPDATE`), revoke it, set
 | supplier_id | uuid FK → suppliers, not null | RESTRICT. One supplier per option (assumption Q6) |
 | type | text | e.g. `2RS`, `ZZ`, `open` |
 | supplier_part_no | text | optional |
+| city | citext, null, indexed | where the option is offered, e.g. `Lahore`; the customer city filter (FR-CAT-8, added 2026-10-27). Stored cleaned (`normalize_city`) |
 | is_active | bool, default true | FR-CAT-7 hides inactive |
 | timestamps | | |
 | unique index | `(bearing_id, brand_id, supplier_id, coalesce(type, ''))` | no duplicate options |
@@ -373,7 +374,7 @@ Indexes:
 - `GIN ((name::text) gin_trgm_ops)` on `brands` and `suppliers`. The cast is needed because `gin_trgm_ops` does not accept `citext`; query with `name::text ILIKE …` or trigram `%` so the index is used (pg_trgm matching is case-insensitive).
 - `bearing_options(bearing_id)`, `(brand_id)`, `(supplier_id)` for joins and filters.
 
-Query shape: normalise the user's term the same way as `number_normalized`, then `WHERE number_normalized LIKE :term || '%'` (prefix first), falling back to trigram `%` similarity; join options, brand and supplier; filter `is_active`; order by exact match, then prefix, then similarity; paginate. **No join to `option_stock` in any customer-facing search.**
+Query shape: normalise the user's term the same way as `number_normalized`, then `WHERE number_normalized LIKE :term || '%'` (prefix first), falling back to trigram `%` similarity; join options, brand and supplier; filter `is_active`; order by exact match, then prefix, then similarity; paginate. Customer search (changed 2026-10-27) returns one row per option, matches the term against the bearing number or the option's own brand (never the supplier), filters by `brand_id` and `city`, and returns the brand and city choices for the search. **No join to `option_stock` in any customer-facing search.**
 
 ## 5. How the Rules Map to the Schema
 

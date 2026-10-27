@@ -172,6 +172,7 @@ async def create_option(
         supplier_id=body.supplier_id,
         type=body.type,
         supplier_part_no=body.supplier_part_no,
+        city=body.city,
         qty=body.stock,
         admin_id=principal.admin_id,
     )

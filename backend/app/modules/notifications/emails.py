@@ -34,6 +34,7 @@ class QuoteEmailContext:
     reply_via: str  # "email" or "whatsapp"
     reply_to: str  # the email address or phone number to reply to
     customer_phone: str | None = None
+    city: str | None = None
 
 
 def _one_line(value: str) -> str:
@@ -98,6 +99,7 @@ def quote_internal_email(ctx: QuoteEmailContext, *, to: list[str], timezone: str
         ("Brand", ctx.brand),
         ("Type", ctx.type or "-"),
         ("Quantity", str(ctx.quantity)),
+        ("City", ctx.city or "-"),
         ("Supplier", ctx.supplier),
         ("Availability", "Not in stock" if ctx.is_backorder else "In stock"),
         ("Requested from", CHANNEL_LABELS.get(ctx.channel, ctx.channel)),

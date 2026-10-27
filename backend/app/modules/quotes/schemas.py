@@ -1,7 +1,7 @@
 """Quote schemas per audience (ARCHITECTURE.md §4.3).
 
 Customer schemas show the customer's own request only: the quantity they asked for, never
-stock (BR-1); no supplier IDs, idempotency keys or internal notes.
+stock (BR-1); no supplier (internal), idempotency keys or internal notes.
 """
 
 import uuid
@@ -43,7 +43,6 @@ class QuoteCustomerOut(BaseModel):
     status: QuoteStatus
     bearing_number: str = Field(validation_alias="snapshot_bearing_number")
     brand: str = Field(validation_alias="snapshot_brand")
-    supplier: str = Field(validation_alias="snapshot_supplier")
     type: str | None = Field(validation_alias="snapshot_type")
     # The quantity the customer requested (their own input), not a stock level.
     quantity: int

@@ -15,6 +15,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.admin_repository import CatalogAdminRepository
+from app.modules.catalog.importer import KEEP_CITY
 from app.modules.catalog.repository import CatalogRepository
 from app.modules.suppliers.repository import SupplierRepository
 
@@ -112,7 +113,9 @@ async def test_admin_statements_compile(session: RecordingSession) -> None:
     )
     await repo.upsert_stock([(option_id, 1), (uuid.uuid4(), 2)], None, NOW)
     await repo.update_bearing_descriptions([(uuid.uuid4(), "x")], NOW)
-    await repo.update_options([(option_id, None, False)], NOW)
+    await repo.update_options(
+        [(option_id, None, False, "Lahore"), (option_id, None, True, KEEP_CITY)], NOW
+    )
     await repo.deactivate_options([option_id], NOW)
     await repo.latest_applied_import_id()
     await repo.list_imports(offset=0, limit=10)
@@ -125,6 +128,9 @@ async def test_admin_statements_compile(session: RecordingSession) -> None:
     assert "pg_advisory_xact_lock" in sql
     assert "CAST(brands.name AS TEXT) ILIKE" in sql
     assert "CAST(suppliers.name AS TEXT) ILIKE" in sql
+    updates = [u for u in session.sql if u.startswith("UPDATE bearing_options")]
+    # One statement sets the city; the other (KEEP_CITY) leaves it alone.
+    assert ["city=" in u for u in updates if "supplier_part_no=" in u] == [True, False]
 
 
 async def test_brand_filter_list_shape(session: RecordingSession) -> None:
@@ -138,3 +144,41 @@ async def test_brand_filter_list_shape(session: RecordingSession) -> None:
     assert "FROM brands" not in subquery
     assert "option_stock" not in sql  # BR-1
     assert sql.rstrip().endswith("ORDER BY brands.name")
+
+
+async def test_customer_listing_search_shape(session: RecordingSession) -> None:
+    """One row per option; the brand-name match is on the option's own brand; never the
+    supplier name; city by equality (citext); no stock (BR-1)."""
+    repo = CatalogRepository(as_session(session))
+    await repo.search_listings(
+        q="6205-2rs", brand_id=uuid.uuid4(), city="Lahore", offset=0, limit=20
+    )
+    count_sql, search_sql = session.sql
+    for sql in (count_sql, search_sql):
+        assert "FROM bearing_options JOIN bearings" in sql
+        assert "bearing_options.bearing_id IN" in sql
+        assert "CAST(brands.name AS TEXT) ILIKE" in sql
+        assert "suppliers.name" not in sql
+        assert "bearing_options.city = " in sql
+        assert "bearing_options.brand_id = " in sql
+        assert "suppliers.is_active IS true" in sql
+        assert "option_stock" not in sql
+    assert "ORDER BY CASE WHEN" in search_sql
+    assert "bearing_options.type NULLS FIRST" in search_sql
+
+
+async def test_customer_listing_filters_ignore_their_own_filter(
+    session: RecordingSession,
+) -> None:
+    repo = CatalogRepository(as_session(session))
+    await repo.listing_filters(q="6205", brand_id=uuid.uuid4(), city="Lahore")
+    brands_sql, cities_sql = session.sql
+    assert brands_sql.startswith("SELECT DISTINCT brands.id, brands.name")
+    assert "bearing_options.city = " in brands_sql
+    assert "bearing_options.brand_id = " not in brands_sql
+    assert cities_sql.startswith("SELECT DISTINCT bearing_options.city")
+    assert "bearing_options.brand_id = " in cities_sql
+    assert "bearing_options.city = " not in cities_sql
+    assert "bearing_options.city IS NOT NULL" in cities_sql
+    for sql in (brands_sql, cities_sql):
+        assert "suppliers.name" not in sql and "option_stock" not in sql

@@ -8,7 +8,7 @@ from app.api.deps import get_catalog_service, get_current_customer
 from app.modules.auth.service import CustomerPrincipal
 from app.modules.catalog.schemas import (
     BearingCustomerOut,
-    BearingListCustomerOut,
+    BearingSearchCustomerOut,
     BrandCustomerOut,
 )
 from app.modules.catalog.service import MAX_PAGE_SIZE, CatalogService
@@ -28,25 +28,22 @@ async def list_brands(
 
 @router.get("/bearings")
 async def search_bearings(
-    q: str | None = Query(
-        default=None, max_length=100, description="Bearing number, brand or supplier name"
-    ),
-    brand_id: uuid.UUID | None = None,
-    supplier_id: uuid.UUID | None = None,
+    q: str | None = Query(default=None, max_length=100, description="Bearing number or brand"),
+    brand_id: uuid.UUID | None = Query(default=None, description="Company (brand) filter"),
+    city: str | None = Query(default=None, max_length=100, description="City filter"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=MAX_PAGE_SIZE),
     _: CustomerPrincipal = Depends(get_current_customer),
     catalog: CatalogService = Depends(get_catalog_service),
-) -> BearingListCustomerOut:
-    """Formatting-tolerant ('6205-2RS' finds '6205 2rs'); exact matches first, then prefix,
-    then similar numbers. Each bearing lists its active options (filtered by brand/supplier
-    when given). With `brand_id`, only bearings that have an option of that brand."""
-    items, total = await catalog.search(
-        q=q, brand_id=brand_id, supplier_id=supplier_id, offset=offset, limit=limit
-    )
-    return BearingListCustomerOut(
-        items=[BearingCustomerOut.from_parts(i.bearing, i.options) for i in items], total=total
-    )
+) -> BearingSearchCustomerOut:
+    """One item per bearing and brand (one card each). Use the item's `option_id` for
+    `POST /availability` and `POST /quotes`.
+
+    Formatting-tolerant ('6205-2RS' finds '6205 2rs'); exact numbers first, then prefix, then
+    similar numbers. `filters` lists the brands and cities found for this search, to fill
+    the filter choices; each list ignores its own filter."""
+    result = await catalog.search(q=q, brand_id=brand_id, city=city, offset=offset, limit=limit)
+    return BearingSearchCustomerOut.from_result(result)
 
 
 @router.get("/bearings/{bearing_id}")

@@ -55,6 +55,7 @@ class SignupPolicy:
     resend_cooldown: timedelta
     codes_per_email_per_hour: int
     signups_per_ip_per_hour: int
+    test_code: str | None = None  # TEMPORARY: fixed code while no email account exists
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "SignupPolicy":
@@ -65,6 +66,7 @@ class SignupPolicy:
             resend_cooldown=timedelta(seconds=settings.signup_resend_cooldown_seconds),
             codes_per_email_per_hour=settings.signup_codes_per_email_per_hour,
             signups_per_ip_per_hour=settings.signups_per_ip_per_hour,
+            test_code=settings.signup_test_code,
         )
 
 
@@ -103,6 +105,12 @@ class SignupService:
         self.policy = policy
         self.clock = clock
 
+    def _new_code(self) -> str:
+        if self.policy.test_code is not None:  # TEMPORARY test setting, never in prod
+            log.warning("signup.test_code_in_use")
+            return self.policy.test_code
+        return _random_code()
+
     @property
     def code_ttl_seconds(self) -> int:
         return int(self.policy.code_ttl.total_seconds())
@@ -126,7 +134,7 @@ class SignupService:
             await self.uow.commit()  # a code was just sent; the client should wait
             return
 
-        code = _new_code()
+        code = self._new_code()
         if record is None:
             record = PendingSignup(
                 id=uuid7(),
@@ -166,7 +174,7 @@ class SignupService:
         if record is None or now - record.last_sent_at < self.policy.resend_cooldown:
             await self.uow.commit()
             return
-        code = _new_code()
+        code = self._new_code()
         self._renew_code(record, code, now)
         await self._queue_code_email(email, code, now)
         await self.uow.commit()
@@ -261,5 +269,5 @@ class SignupService:
             raise RateLimitedError(TOO_MANY_SIGNUPS, code="too_many_attempts")
 
 
-def _new_code() -> str:
+def _random_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"

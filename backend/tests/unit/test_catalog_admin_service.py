@@ -3,6 +3,7 @@ import uuid
 import pytest
 
 from app.core.exceptions import ConflictError, InvalidInputError, NotFoundError
+from app.modules.catalog.normalize import normalize_city
 from app.modules.suppliers.admin_service import NewSupplierEmail
 from tests.fakes import World
 
@@ -188,3 +189,27 @@ async def test_bearing_detail_lists_all_options_with_stock(world: World) -> None
     )
     _, options = await service.bearing_detail(bearing.id)
     assert sorted(o.qty for o in options) == [3, 4]
+
+
+async def test_option_city_is_cleaned_and_can_be_cleared() -> None:
+    world = World()
+    row = await world.option()
+    service = world.catalog_admin_service()
+    updated = await service.update_option(row.option.id, {"city": "  rawal   pindi "})
+    assert updated.option.city == "Rawal Pindi"
+    cleared = await service.update_option(row.option.id, {"city": ""})
+    assert cleared.option.city is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "stored"),
+    [
+        ("LAHORE", "Lahore"),
+        ("  rawal   pindi ", "Rawal Pindi"),
+        ("d.i. khan", "D.I. Khan"),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_city_normalisation(raw: str | None, stored: str | None) -> None:
+    assert normalize_city(raw) == stored

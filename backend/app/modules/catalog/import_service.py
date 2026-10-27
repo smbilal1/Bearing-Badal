@@ -23,6 +23,7 @@ from app.core.exceptions import ConflictError, NotFoundError
 from app.core.uow import UnitOfWork
 from app.modules.catalog.admin_repository import CatalogAdminRepository
 from app.modules.catalog.importer import (
+    KEEP_CITY,
     MAX_REPORTED_ERRORS,
     ImportPlan,
     NamedRef,
@@ -105,7 +106,7 @@ class CatalogImportService:
         )
         await self.admin.insert_options(plan.new_options, now)
         await self.admin.update_options(
-            [(c.id, c.supplier_part_no, c.is_active) for c in plan.option_changes], now
+            [(c.id, c.supplier_part_no, c.is_active, c.city) for c in plan.option_changes], now
         )
         # updated_by stays null for imports (DATABASE.md §3.2).
         await self.admin.upsert_stock([(c.option_id, c.qty) for c in plan.stock_changes], None, now)
@@ -138,10 +139,21 @@ class CatalogImportService:
         await self.admin.update_bearing_descriptions(
             [(uuid.UUID(b["id"]), b["description"]) for b in snapshot.get("bearings", [])], now
         )
+        options = snapshot.get("options", [])
         await self.admin.update_options(
             [
-                (uuid.UUID(o["id"]), o["supplier_part_no"], bool(o["is_active"]))
-                for o in snapshot.get("options", [])
+                (uuid.UUID(o["id"]), o["supplier_part_no"], bool(o["is_active"]), o["city"])
+                for o in options
+                if "city" in o
+            ],
+            now,
+        )
+        # Imports applied before cities existed (2026-10-27) did not change the city: keep it.
+        await self.admin.update_options(
+            [
+                (uuid.UUID(o["id"]), o["supplier_part_no"], bool(o["is_active"]), KEEP_CITY)
+                for o in options
+                if "city" not in o
             ],
             now,
         )

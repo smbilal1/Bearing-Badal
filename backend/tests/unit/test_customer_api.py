@@ -91,13 +91,14 @@ async def test_customer_endpoints_require_a_customer_token(
         assert (await client.request(method, path, headers=admin)).status_code == 401
 
 
-async def test_search_groups_options_and_never_shows_stock(
+async def test_search_returns_one_card_per_brand_and_never_shows_stock(
     client: httpx.AsyncClient, world: World
 ) -> None:
-    """Acceptance §13 #1."""
+    """Acceptance §13 #1, as changed 2026-10-27: one result per bearing and brand, carrying
+    the option_id to check and quote; no supplier, no stock."""
     auth = await login(client, world)
-    skf = await world.option(stock=STOCK_SENTINEL)
-    fag = await world.option(stock=STOCK_SENTINEL, brand="FAG")
+    skf = await world.option(stock=STOCK_SENTINEL, city="Lahore")
+    fag = await world.option(stock=STOCK_SENTINEL, brand="FAG", city="Karachi")
     hidden = await world.option(stock=STOCK_SENTINEL, brand="NSK")
     await world.catalog_admin_service().update_option(hidden.option.id, {"is_active": False})
     await world.option(number="7000", stock=1)
@@ -106,26 +107,96 @@ async def test_search_groups_options_and_never_shows_stock(
     assert response.status_code == 200, response.text
     assert_no_stock_leak(response.content)
     body = response.json()
-    assert body["total"] == 1
-    [bearing] = body["items"]
-    assert bearing["number"] == "6205-2RS"
-    assert sorted(o["brand"]["name"] for o in bearing["options"]) == ["FAG", "SKF"]
-    assert set(bearing["options"][0]) == {"id", "type", "brand", "supplier"}
+    assert body["total"] == 2
+    assert [(i["bearing_number"], i["brand"]["name"]) for i in body["items"]] == [
+        ("6205-2RS", "FAG"),
+        ("6205-2RS", "SKF"),
+    ]
+    card = body["items"][1]
+    assert set(card) == {
+        "option_id",
+        "bearing_id",
+        "bearing_number",
+        "description",
+        "brand",
+        "type",
+        "city",
+    }
+    assert (card["option_id"], card["city"], card["type"]) == (str(skf.option.id), "Lahore", "2RS")
+    assert "supplier" not in response.text.lower() and "Karachi Bearing House" not in response.text
+    assert body["filters"] == {
+        "brands": [
+            {"id": str(fag.option.brand_id), "name": "FAG"},
+            {"id": str(skf.option.brand_id), "name": "SKF"},
+        ],
+        "cities": ["Karachi", "Lahore"],
+    }
 
-    # A brand filter also filters the options listed under the bearing.
-    filtered = await client.get(
-        f"{API}/bearings", headers=auth, params={"q": "6205", "brand_id": str(fag.option.brand_id)}
+    # The card's option_id is what availability and quotes take.
+    check = await client.post(
+        f"{API}/availability", headers=auth, json={"option_id": card["option_id"], "quantity": 1}
     )
-    assert [o["id"] for o in filtered.json()["items"][0]["options"]] == [str(fag.option.id)]
+    assert check.json() == {"available": True}
 
     detail = await client.get(f"{API}/bearings/{skf.option.bearing_id}", headers=auth)
     assert detail.status_code == 200
     assert_no_stock_leak(detail.content)
-    assert len(detail.json()["options"]) == 2
+    assert [set(o) for o in detail.json()["options"]] == [{"id", "type", "city", "brand"}] * 2
 
     assert (
         await client.get(f"{API}/bearings", headers=auth, params={"limit": 51})
     ).status_code == 422
+
+
+async def test_brand_and_city_filters(client: httpx.AsyncClient, world: World) -> None:
+    """Each filter's choices ignore that filter, so the other choices stay visible."""
+    auth = await login(client, world)
+    skf = await world.option(city="Lahore")
+    fag = await world.option(brand="FAG", city="Karachi")
+    await world.option(brand="FAG", number="6301", city="Lahore")
+    await world.option(brand="NSK", number="6302")  # no city
+
+    by_brand = (
+        await client.get(
+            f"{API}/bearings",
+            headers=auth,
+            params={"q": "6205", "brand_id": str(fag.option.brand_id)},
+        )
+    ).json()
+    assert [i["option_id"] for i in by_brand["items"]] == [str(fag.option.id)]
+    assert [b["name"] for b in by_brand["filters"]["brands"]] == ["FAG", "SKF"]
+    assert by_brand["filters"]["cities"] == ["Karachi"]
+
+    by_city = (
+        await client.get(f"{API}/bearings", headers=auth, params={"city": "lahore"})
+    ).json()  # any case
+    assert sorted(i["bearing_number"] for i in by_city["items"]) == ["6205-2RS", "6301"]
+    assert [b["name"] for b in by_city["filters"]["brands"]] == ["FAG", "SKF"]
+    assert by_city["filters"]["cities"] == ["Karachi", "Lahore"]  # NSK has no city
+
+    everything = (await client.get(f"{API}/bearings", headers=auth)).json()
+    assert everything["total"] == 4  # options without a city show when no city is chosen
+    assert str(skf.option.id) in {i["option_id"] for i in everything["items"]}
+
+
+async def test_search_by_brand_name_shows_only_that_brand(
+    client: httpx.AsyncClient, world: World
+) -> None:
+    auth = await login(client, world)
+    await world.option()
+    await world.option(brand="FAG")
+    found = (await client.get(f"{API}/bearings", headers=auth, params={"q": "skf"})).json()
+    assert [i["brand"]["name"] for i in found["items"]] == ["SKF"]
+    assert [b["name"] for b in found["filters"]["brands"]] == ["SKF"]
+
+
+async def test_suppliers_cannot_be_searched_by_customers(
+    client: httpx.AsyncClient, world: World
+) -> None:
+    auth = await login(client, world)
+    await world.option(supplier="Karachi Bearing House")
+    found = (await client.get(f"{API}/bearings", headers=auth, params={"q": "karachi"})).json()
+    assert found["total"] == 0 and found["filters"] == {"brands": [], "cities": []}
 
 
 async def test_brand_filter_list(client: httpx.AsyncClient, world: World) -> None:

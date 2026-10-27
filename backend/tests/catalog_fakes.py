@@ -14,10 +14,21 @@ from typing import Any
 
 from app.core.exceptions import ConflictError
 from app.modules.catalog.admin_repository import CatalogAdminRepository, OptionAdminRow
-from app.modules.catalog.importer import BearingState, ExistingOptionKey, OptionState
+from app.modules.catalog.importer import (
+    KEEP_CITY,
+    BearingState,
+    ExistingOptionKey,
+    OptionState,
+)
 from app.modules.catalog.models import Bearing, BearingOption, Brand, CatalogImport
 from app.modules.catalog.normalize import normalize_bearing_number
-from app.modules.catalog.repository import CatalogRepository, OptionRow, OrderableOption
+from app.modules.catalog.repository import (
+    CatalogRepository,
+    ListingFilters,
+    ListingRow,
+    OptionRow,
+    OrderableOption,
+)
 from app.modules.catalog.stock_models import OptionStock
 from app.modules.suppliers.models import Supplier, SupplierEmail
 from app.modules.suppliers.repository import SupplierEmailRepository, SupplierRepository
@@ -194,6 +205,87 @@ class FakeCatalogRepository(CatalogRepository):
             brand_name=self.store.brands[o.brand_id].name,
             supplier_name=self.store.suppliers[o.supplier_id].name,
             type=o.type,
+            city=o.city,
+        )
+
+    # Customer search: one result per orderable option.
+
+    def _orderable(self, o: BearingOption) -> bool:
+        return self._option_ok(o, True, None, None) and self.store.bearings[o.bearing_id].is_active
+
+    def _listing_rank(self, o: BearingOption, term: str) -> int | None:
+        """Mirrors _listing_match: number (exact 0, prefix 1, similar 2) or own brand name (2).
+        None: no match. Never the supplier name."""
+        if not term:
+            return 2
+        number = self.store.bearings[o.bearing_id].number_normalized
+        norm = normalize_bearing_number(term)
+        brand = self.store.brands[o.brand_id].name.lower()
+        if norm and number == norm:
+            return 0
+        if norm and number.startswith(norm):
+            return 1
+        if (norm and len(norm) >= 3 and norm in number) or term.lower() in brand:
+            return 2
+        return None
+
+    def _city_is(self, o: BearingOption, city: str | None) -> bool:
+        return city is None or (o.city or "").lower() == city.lower()
+
+    async def search_listings(
+        self,
+        *,
+        q: str | None,
+        brand_id: uuid.UUID | None,
+        city: str | None,
+        offset: int,
+        limit: int,
+    ) -> tuple[list[ListingRow], int]:
+        term = (q or "").strip()
+        found: list[tuple[tuple[Any, ...], BearingOption]] = []
+        for o in self.store.options.values():
+            rank = self._listing_rank(o, term) if self._orderable(o) else None
+            if rank is None or (brand_id is not None and o.brand_id != brand_id):
+                continue
+            if not self._city_is(o, city):
+                continue
+            bearing = self.store.bearings[o.bearing_id]
+            brand = self.store.brands[o.brand_id].name.lower()
+            found.append(((rank, bearing.number_normalized, brand, o.type or "", str(o.id)), o))
+        found.sort(key=lambda f: f[0])
+        rows = [
+            ListingRow(
+                option=o,
+                bearing_number=self.store.bearings[o.bearing_id].number,
+                bearing_description=self.store.bearings[o.bearing_id].description,
+                brand_name=self.store.brands[o.brand_id].name,
+            )
+            for _, o in found
+        ]
+        return _page(rows, offset, limit), len(rows)
+
+    async def listing_filters(
+        self, *, q: str | None, brand_id: uuid.UUID | None, city: str | None
+    ) -> ListingFilters:
+        term = (q or "").strip()
+        matching = [
+            o
+            for o in self.store.options.values()
+            if self._orderable(o) and self._listing_rank(o, term) is not None
+        ]
+        brands = {
+            o.brand_id: self.store.brands[o.brand_id].name
+            for o in matching
+            if self._city_is(o, city)
+        }
+        cities = {
+            o.city.lower(): o.city
+            for o in matching
+            if o.city and (brand_id is None or o.brand_id == brand_id)
+        }
+        return ListingFilters(
+            brands=sorted(brands.items(), key=lambda b: b[1].lower()),
+            cities=sorted(cities.values(), key=str.lower),
         )
 
     async def list_brands_with_options(self) -> list[Brand]:
@@ -362,6 +454,7 @@ class FakeCatalogAdminRepository(CatalogAdminRepository):
                     supplier_part_no=o.supplier_part_no,
                     is_active=o.is_active,
                     qty=stock.qty if stock else None,
+                    city=o.city,
                 )
         return result
 
@@ -389,11 +482,13 @@ class FakeCatalogAdminRepository(CatalogAdminRepository):
             self.store.bearings[bearing_id].updated_at = now
 
     async def update_options(
-        self, rows: Sequence[tuple[uuid.UUID, str | None, bool]], now: datetime
+        self, rows: Sequence[tuple[uuid.UUID, str | None, bool, str | None]], now: datetime
     ) -> None:
-        for option_id, part_no, is_active in rows:
+        for option_id, part_no, is_active, city in rows:
             option = self.store.options[option_id]
             option.supplier_part_no, option.is_active, option.updated_at = part_no, is_active, now
+            if city != KEEP_CITY:
+                option.city = city
 
     async def delete_created_rows(
         self, option_ids: Sequence[uuid.UUID], bearing_ids: Sequence[uuid.UUID]

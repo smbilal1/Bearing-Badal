@@ -104,6 +104,27 @@ async def test_search_matching_and_active_filter(db: AsyncSession) -> None:
     assert await customer_search("6205") == []  # FR-CAT-7: inactive brand hides the option
 
 
+async def test_customer_listing_search_on_postgres(db: AsyncSession) -> None:
+    """One result per option, city filter (citext), filter choices, no supplier matching."""
+    catalog, ids = await seed(db)
+    await catalog.update_option(ids["option"].option.id, {"city": "lahore"})
+    repo = CatalogRepository(db)
+
+    items, total = await repo.search_listings(
+        q="6205 2rs", brand_id=None, city="LAHORE", offset=0, limit=20
+    )
+    assert total == 1 and items[0].option.id == ids["option"].option.id
+    assert items[0].option.city == "Lahore"
+    filters = await repo.listing_filters(q="6205", brand_id=None, city=None)
+    assert "ITest SKF" in [name for _, name in filters.brands]
+    assert "Lahore" in filters.cities
+    none, total = await repo.search_listings(
+        q="itest karachi", brand_id=None, city=None, offset=0, limit=20
+    )
+    assert (none, total) == ([], 0)  # suppliers are not searchable by customers
+    assert_no_stock_leak([str(i.option.city) + i.bearing_number for i in items])
+
+
 async def test_customer_read_path_never_exposes_stock(db: AsyncSession) -> None:
     """BR-1 on real Postgres: seeded stock is the sentinel; the customer output omits it."""
     await seed(db)
