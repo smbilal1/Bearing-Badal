@@ -1,9 +1,11 @@
 """Self sign-up, email codes, the 7-day trial and admin approval (service and HTTP level)."""
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from app.api import deps
 from app.core.exceptions import (
@@ -371,3 +373,24 @@ async def test_staff_cannot_approve(client: httpx.AsyncClient, world: World) -> 
     staff = {"Authorization": f"Bearer {staff_login.json()['access_token']}"}
     response = await client.post(f"/api/v1/admin/customers/{customer.id}/approve", headers=staff)
     assert (response.status_code, response.json()["code"]) == (403, "admin_role_required")
+
+
+async def test_fixed_test_code_is_used_when_configured() -> None:
+    """TEMPORARY setting while no email account exists (SIGNUP_TEST_CODE)."""
+    world = World()
+    world.signup_policy = replace(world.signup_policy, test_code="000000")
+    signups = world.signup_service()
+    await signups.signup(
+        email="t@company.com", phone="+923001112222", password=PASSWORD, client_ip=IP
+    )
+    assert world.last_signup_code("t@company.com") == "000000"
+    issued = await signups.verify(email="t@company.com", code="000000", password=PASSWORD)
+    assert issued.access_token
+
+
+def test_test_code_is_refused_in_prod() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(env="prod", signup_test_code="000000")
+    with pytest.raises(ValidationError):
+        make_settings(signup_test_code="12ab")
+    assert make_settings(signup_test_code="000000").signup_test_code == "000000"

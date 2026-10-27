@@ -55,6 +55,14 @@ python -m app.cli create-admin --email staff@example.com --name "Staff" --role s
 customers and the catalog but not change them. Both can manage quote requests. Only `admin`
 can approve signed-up customers.
 
+**Testing without email (temporary).** Until an email account is set up:
+
+- `SIGNUP_TEST_CODE=000000` in `.env` makes every sign-up code `000000`. Refused when
+  `ENV=prod`. Remove it once email sending works.
+- `python -m app.cli seed-demo` inserts a demo catalog for testing: 12 bearing numbers,
+  5 brands and 4 cities, under the supplier "Demo Supplier", with stock. Some options have no
+  stock, to try the "we can order it for you" path. It can be run again safely; stock is reset.
+
 ## Catalog (admin API)
 
 Under `/api/v1/admin`: `brands`, `suppliers` (+ `…/{id}/emails`), `bearings` (search with
@@ -72,6 +80,7 @@ nothing. Then `POST …/{id}/apply`; `POST …/{id}/revert` undoes the latest ap
 | `brand`, `supplier` | yes | must already exist and be active (create them first) |
 | `type` | | part of the option's identity: e.g. `2RS`, `ZZ`, blank |
 | `supplier_part_no`, `description` | | blank keeps the current value |
+| `city` (or `location`) | | e.g. `Lahore`; blank keeps the current value |
 | `stock` | | whole number ≥ 0 (also `qty`, `quantity`); blank keeps the current value |
 | `active` | | yes/no; blank keeps the current value, new options default to yes |
 
@@ -87,13 +96,39 @@ All under `/api/v1/customer`, with the customer's bearer token. Stock is never r
 
 | Endpoint | Notes |
 |---|---|
-| `GET brands` | the company filter: `[{id, name}]`, active brands that have bearings to offer |
-| `GET bearings?q=&brand_id=&supplier_id=&offset=&limit=` | `{items, total}`; each bearing lists its active options. With `brand_id`, only bearings with an option of that brand. Offset paging, `limit` ≤ 50 |
-| `GET bearings/{id}` | 404 `bearing_not_found` if hidden |
+| `GET brands` | all brands that have bearings to offer, `[{id, name}]`. The choices for the current search come in `filters` of `GET bearings` |
+| `GET bearings?q=&brand_id=&city=&offset=&limit=` | **one item per bearing + brand** (one card each) plus the filter choices for this search; see the example below. `q` matches the bearing number or brand. Offset paging, `limit` ≤ 50 |
+| `GET bearings/{id}` | the bearing with all its active options; 404 `bearing_not_found` if hidden |
 | `POST availability` `{option_id, quantity}` | `{"available": true\|false}`, same shape either way. `quantity` must be a JSON integer, 1 to 100,000 |
 | `POST quotes` `{option_id, quantity, reply_via, order_consent?, note?}` | `reply_via`: `email` or `whatsapp`. **Requires `Idempotency-Key`** (a new UUID per tap; reuse it on retry). 201 new, 200 replay of the same key, 409 `idempotency_key_reused` if the key was used for a different option/quantity/reply_via |
 | `GET quotes?status=&offset=&limit=` | own quotes, newest first |
 | `GET quotes/{id}` | 404 for any quote that is not the caller's |
+
+Search response (changed 2026-10-27). Show one card per item. Use the item's `option_id` for
+`POST availability` and `POST quotes`. `filters` fills the brand and city filter choices; each
+list ignores its own filter, so after choosing a brand the other brands are still offered.
+Suppliers are never shown to customers.
+
+```json
+{
+  "items": [
+    {
+      "option_id": "0192f0c4-...",
+      "bearing_id": "0192f0c3-...",
+      "bearing_number": "6205-2RS",
+      "description": "Deep groove ball bearing",
+      "brand": {"id": "0192f0a1-...", "name": "SKF"},
+      "type": "2RS",
+      "city": "Lahore"
+    }
+  ],
+  "total": 1,
+  "filters": {
+    "brands": [{"id": "0192f0a1-...", "name": "SKF"}, {"id": "0192f0a2-...", "name": "FAG"}],
+    "cities": ["Karachi", "Lahore"]
+  }
+}
+```
 
 - **The flow:** search (optionally filtered by brand) → `POST availability` → if available,
   `POST quotes` with the customer's reply choice. If not available, the app shows "not

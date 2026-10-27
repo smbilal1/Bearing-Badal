@@ -8,6 +8,7 @@ File format: one header row, then one row per bearing option.
     bearing_number, brand, supplier   required; brand and supplier must already exist
     type                              part of the option's identity, e.g. 2RS, ZZ, open
     supplier_part_no, description     optional; blank keeps the current value
+    city                              optional, e.g. Lahore; blank keeps the current value
     stock                             whole number >= 0; blank keeps the current value
     active                            yes/no; blank keeps the current value (new rows: yes)
 
@@ -27,12 +28,14 @@ from typing import Any
 from openpyxl import load_workbook
 
 from app.core.exceptions import InvalidInputError
-from app.modules.catalog.normalize import normalize_bearing_number
+from app.modules.catalog.normalize import normalize_bearing_number, normalize_city
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 100_000
 MAX_STOCK_QTY = 100_000_000
 MAX_REPORTED_ERRORS = 1000
+# update_options: leave the option's city as it is (reverting imports from before cities).
+KEEP_CITY = "\x00keep-city"
 
 REQUIRED_COLUMNS = ("bearing_number", "brand", "supplier")
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
@@ -41,6 +44,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "supplier": ("supplier",),
     "type": ("type",),
     "supplier_part_no": ("supplier_part_no", "part_no", "supplier_part_number"),
+    "city": ("city", "location"),
     "stock": ("stock", "qty", "quantity"),
     "description": ("description",),
     "active": ("active", "is_active"),
@@ -50,6 +54,7 @@ MAX_LENGTHS = {
     "bearing_number": 64,
     "type": 50,
     "supplier_part_no": 100,
+    "city": 100,
     "description": 500,
 }
 _TRUE = frozenset({"yes", "y", "true", "1", "active"})
@@ -223,6 +228,7 @@ class ValidRow:
     supplier_id: uuid.UUID
     type: str | None
     supplier_part_no: str | None
+    city: str | None
     description: str | None
     qty: int | None
     is_active: bool | None
@@ -286,6 +292,7 @@ def validate_rows(
             supplier_id=supplier.id,
             type=values.get("type") or None,
             supplier_part_no=values.get("supplier_part_no") or None,
+            city=normalize_city(values.get("city")),
             description=values.get("description") or None,
             qty=qty,
             is_active=is_active,
@@ -364,6 +371,7 @@ class OptionState:
     supplier_part_no: str | None
     is_active: bool
     qty: int | None  # None: no option_stock row
+    city: str | None = None
 
 
 type ExistingOptionKey = tuple[
@@ -385,6 +393,8 @@ class OptionChange:
     is_active: bool
     old_supplier_part_no: str | None
     old_is_active: bool
+    city: str | None = None
+    old_city: str | None = None
 
 
 @dataclass(frozen=True)
@@ -426,6 +436,7 @@ class ImportPlan:
                     "id": str(c.id),
                     "supplier_part_no": c.old_supplier_part_no,
                     "is_active": c.old_is_active,
+                    "city": c.old_city,
                 }
                 for c in self.option_changes
             ],
@@ -487,6 +498,7 @@ def plan_import(
                     "supplier_id": row.supplier_id,
                     "type": row.type,
                     "supplier_part_no": row.supplier_part_no,
+                    "city": row.city,
                     "is_active": True if row.is_active is None else row.is_active,
                 }
             )
@@ -496,10 +508,17 @@ def plan_import(
         changed = False
         part_no = option.supplier_part_no if row.supplier_part_no is None else row.supplier_part_no
         is_active = option.is_active if row.is_active is None else row.is_active
-        if (part_no, is_active) != (option.supplier_part_no, option.is_active):
+        city = option.city if row.city is None else row.city
+        if (part_no, is_active, city) != (option.supplier_part_no, option.is_active, option.city):
             plan.option_changes.append(
                 OptionChange(
-                    option.id, part_no, is_active, option.supplier_part_no, option.is_active
+                    option.id,
+                    part_no,
+                    is_active,
+                    option.supplier_part_no,
+                    option.is_active,
+                    city=city,
+                    old_city=option.city,
                 )
             )
             changed = True

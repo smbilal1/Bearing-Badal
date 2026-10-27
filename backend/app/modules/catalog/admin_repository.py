@@ -31,7 +31,7 @@ from sqlalchemy.orm import defer
 
 from app.core.exceptions import ConflictError
 from app.db.like import contains_pattern
-from app.modules.catalog.importer import BearingState, ExistingOptionKey, OptionState
+from app.modules.catalog.importer import KEEP_CITY, BearingState, ExistingOptionKey, OptionState
 from app.modules.catalog.models import Bearing, BearingOption, Brand, CatalogImport
 from app.modules.catalog.stock_models import OptionStock
 from app.modules.suppliers.models import Supplier
@@ -273,6 +273,7 @@ class CatalogAdminRepository:
                     BearingOption.type,
                     BearingOption.supplier_part_no,
                     BearingOption.is_active,
+                    BearingOption.city,
                     OptionStock.qty,
                 )
                 .outerjoin(OptionStock, OptionStock.option_id == BearingOption.id)
@@ -285,6 +286,7 @@ class CatalogAdminRepository:
                     supplier_part_no=row.supplier_part_no,
                     is_active=row.is_active,
                     qty=row.qty,
+                    city=row.city,
                 )
         return result
 
@@ -338,27 +340,29 @@ class CatalogAdminRepository:
             )
 
     async def update_options(
-        self, rows: Sequence[tuple[uuid.UUID, str | None, bool]], now: datetime
+        self, rows: Sequence[tuple[uuid.UUID, str | None, bool, str | None]], now: datetime
     ) -> None:
-        """(option_id, supplier_part_no, is_active) triples."""
+        """(option_id, supplier_part_no, is_active, city) tuples. city KEEP_CITY leaves the
+        option's city unchanged."""
         table = _options
-        stmt = (
-            update(table)
-            .where(table.c.id == bindparam("o_id"))
-            .values(
-                supplier_part_no=bindparam("o_part_no"),
-                is_active=bindparam("o_active"),
-                updated_at=now,
-            )
-        )
-        for chunk in _chunks(rows):
-            await self.session.execute(
-                stmt,
-                [
-                    {"o_id": oid, "o_part_no": part, "o_active": active}
-                    for oid, part, active in chunk
-                ],
-            )
+        for keep in (False, True):
+            values: dict[str, Any] = {
+                "supplier_part_no": bindparam("o_part_no"),
+                "is_active": bindparam("o_active"),
+                "updated_at": now,
+            }
+            if not keep:
+                values["city"] = bindparam("o_city")
+            stmt = update(table).where(table.c.id == bindparam("o_id")).values(**values)
+            selected = [r for r in rows if (r[3] == KEEP_CITY) is keep]
+            for chunk in _chunks(selected):
+                params: list[dict[str, Any]] = []
+                for oid, part, active, city in chunk:
+                    param = {"o_id": oid, "o_part_no": part, "o_active": active}
+                    if not keep:
+                        param["o_city"] = city
+                    params.append(param)
+                await self.session.execute(stmt, params)
 
     async def delete_created_rows(
         self, option_ids: Sequence[uuid.UUID], bearing_ids: Sequence[uuid.UUID]

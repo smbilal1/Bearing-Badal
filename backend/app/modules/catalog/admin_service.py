@@ -15,7 +15,7 @@ from app.core.uow import UnitOfWork
 from app.modules.catalog.admin_repository import CatalogAdminRepository, OptionAdminRow
 from app.modules.catalog.importer import MAX_LENGTHS, MAX_STOCK_QTY
 from app.modules.catalog.models import Bearing, BearingOption, Brand
-from app.modules.catalog.normalize import normalize_bearing_number
+from app.modules.catalog.normalize import normalize_bearing_number, normalize_city
 from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.stock_models import OptionStock
 from app.modules.suppliers.admin_service import clean_name
@@ -25,7 +25,9 @@ from app.modules.suppliers.repository import SupplierRepository
 MAX_PAGE_SIZE = 100
 BRAND_FIELDS = frozenset({"name", "is_active"})
 BEARING_FIELDS = frozenset({"number", "description", "is_active"})
-OPTION_FIELDS = frozenset({"brand_id", "supplier_id", "type", "supplier_part_no", "is_active"})
+OPTION_FIELDS = frozenset(
+    {"brand_id", "supplier_id", "type", "supplier_part_no", "city", "is_active"}
+)
 
 
 def _page(offset: int, limit: int) -> tuple[int, int]:
@@ -47,6 +49,11 @@ def _optional_text(value: object, column: str) -> str | None:
             f"{column} is longer than {MAX_LENGTHS[column]} characters.", code="invalid_input"
         )
     return text or None
+
+
+def clean_city(value: object) -> str | None:
+    """Trimmed, one capitalisation ('lahore' -> 'Lahore'); blank clears it."""
+    return normalize_city(_optional_text(value, "city"))
 
 
 def clean_bearing_number(value: object) -> tuple[str, str]:
@@ -210,6 +217,7 @@ class CatalogAdminService:
         supplier_id: uuid.UUID,
         type: str | None = None,
         supplier_part_no: str | None = None,
+        city: str | None = None,
         qty: int = 0,
         admin_id: uuid.UUID | None = None,
     ) -> OptionAdminRow:
@@ -225,6 +233,7 @@ class CatalogAdminService:
             supplier_id=supplier_id,
             type=_optional_text(type, "type"),
             supplier_part_no=_optional_text(supplier_part_no, "supplier_part_no"),
+            city=clean_city(city),
             is_active=True,
             created_at=now,
             updated_at=now,
@@ -280,6 +289,8 @@ class CatalogAdminService:
             option.supplier_part_no = _optional_text(
                 changes["supplier_part_no"], "supplier_part_no"
             )
+        if "city" in changes:
+            option.city = clean_city(changes["city"])
         if "is_active" in changes:
             option.is_active = bool(changes["is_active"])
         option.updated_at = self.clock()

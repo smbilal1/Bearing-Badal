@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     signup_resend_cooldown_seconds: int = 60
     signup_codes_per_email_per_hour: int = 5
     signups_per_ip_per_hour: int = 20
+    # TEMPORARY, for testing without an email account: every sign-up code is this value
+    # (e.g. 000000) instead of a random one. Refused when ENV=prod. Remove once email works.
+    signup_test_code: str | None = None
 
     # Availability anti-probing (FR-AV-3, FR-AV-4). A quote's server-side re-check counts too,
     # so each quote uses two of the per-option checks (one check + one re-check).
@@ -90,6 +93,20 @@ class Settings(BaseSettings):
     @classmethod
     def _empty_means_unset(cls, value: object) -> object:
         return None if value == "" else value
+
+    @field_validator("signup_test_code", mode="before")
+    @classmethod
+    def _blank_test_code_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _test_code_is_dev_only(self) -> "Settings":
+        if self.signup_test_code is not None:
+            if not (len(self.signup_test_code) == 6 and self.signup_test_code.isdigit()):
+                raise ValueError("SIGNUP_TEST_CODE must be 6 digits, e.g. 000000.")
+            if self.is_prod:
+                raise ValueError("SIGNUP_TEST_CODE is for testing only; not allowed in prod.")
+        return self
 
     @property
     def is_prod(self) -> bool:

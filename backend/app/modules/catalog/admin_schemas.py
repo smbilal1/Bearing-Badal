@@ -81,6 +81,7 @@ class OptionCreateIn(BaseModel):
     supplier_id: uuid.UUID
     type: str | None = Field(default=None, max_length=50, examples=["2RS"])
     supplier_part_no: str | None = Field(default=None, max_length=100)
+    city: str | None = Field(default=None, max_length=100, examples=["Lahore"])
     stock: int = Field(default=0, ge=0, le=MAX_STOCK_QTY)
 
 
@@ -91,6 +92,7 @@ class OptionUpdateIn(BaseModel):
     supplier_id: uuid.UUID | None = None
     type: str | None = Field(default=None, max_length=50)
     supplier_part_no: str | None = Field(default=None, max_length=100)
+    city: str | None = Field(default=None, max_length=100, description="null or '' clears it")
     is_active: bool | None = None
 
     def changes(self) -> dict[str, Any]:
@@ -118,6 +120,7 @@ class BearingOptionAdminOut(BaseModel):
     supplier: NamedOut
     type: str | None
     supplier_part_no: str | None
+    city: str | None
     is_active: bool
     stock: int
     stock_updated_at: datetime | None
@@ -135,6 +138,7 @@ class BearingOptionAdminOut(BaseModel):
             supplier=NamedOut(id=option.supplier_id, name=row.supplier_name),
             type=option.type,
             supplier_part_no=option.supplier_part_no,
+            city=option.city,
             is_active=option.is_active,
             stock=row.qty,
             stock_updated_at=row.stock_updated_at,

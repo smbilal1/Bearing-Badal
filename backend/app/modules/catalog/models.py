@@ -79,6 +79,7 @@ class BearingOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             text("coalesce(type, '')"),
             unique=True,
         ),
+        Index("ix_bearing_options_city", "city"),
     )
 
     bearing_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bearings.id", ondelete="RESTRICT"))
@@ -90,6 +91,9 @@ class BearingOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     type: Mapped[str | None] = mapped_column(Text)  # e.g. "2RS", "ZZ", "open"
     supplier_part_no: Mapped[str | None] = mapped_column(Text)
+    # Where this bearing is offered, e.g. "Lahore" (customer city filter, added 2026-10-27).
+    # Stored cleaned by normalize_city; citext so the filter ignores case.
+    city: Mapped[str | None] = mapped_column(CITEXT)
     is_active: Mapped[bool] = mapped_column(server_default=true())
 
 

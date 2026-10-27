@@ -22,6 +22,7 @@ def context(**overrides: object) -> QuoteEmailContext:
         "reply_via": "email",
         "reply_to": "buyer@acme.example",
         "customer_phone": "+923001234567",
+        "city": "Lahore",
     }
     values.update(overrides)
     return QuoteEmailContext(**values)  # type: ignore[arg-type]
@@ -44,6 +45,7 @@ def test_contents_and_business_time_zone() -> None:
         "2RS",
         "50",
         "Karachi Bearing House",
+        "Lahore",
         "In stock",
         "Mobile app",
     ):

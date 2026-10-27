@@ -16,3 +16,9 @@ _NON_ALNUM = re.compile(r"[^0-9A-Z]")
 
 def normalize_bearing_number(value: str) -> str:
     return _NON_ALNUM.sub("", value.upper())
+
+
+def normalize_city(value: object) -> str | None:
+    """'  lahore ', 'LAHORE' and 'Lahore' are stored as 'Lahore' ('d.i. khan' as 'D.I. Khan'),
+    so the city filter lists each city once with one spelling. Blank is None."""
+    return " ".join(str(value or "").split()).title() or None

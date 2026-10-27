@@ -169,3 +169,46 @@ async def test_bad_file_is_rejected_before_anything_is_stored(world: World) -> N
             data=b"just,some,columns\n1,2,3\n", filename="c.csv", admin_id=ADMIN
         )
     assert world.catalog.imports == {}
+
+
+async def test_city_is_imported_cleaned_and_blank_keeps_it(world: World) -> None:
+    service = world.catalog_import_service()
+    header = "bearing_number,brand,supplier,city,stock\n"
+    preview = await service.preview(
+        data=(header + "6205,SKF,KBH,  lahore ,5\n").encode(), filename="c.csv", admin_id=ADMIN
+    )
+    await service.apply(preview.id)
+    [option] = world.catalog.options.values()
+    assert option.city == "Lahore"
+
+    world.clock.advance(minutes=1)
+    preview = await service.preview(
+        data=(header + "6205,SKF,KBH,,6\n").encode(), filename="c.csv", admin_id=ADMIN
+    )
+    await service.apply(preview.id)
+    assert option.city == "Lahore"  # blank keeps the current value
+
+    world.clock.advance(minutes=1)
+    preview = await service.preview(
+        data=(header + "6205,SKF,KBH,KARACHI,6\n").encode(), filename="c.csv", admin_id=ADMIN
+    )
+    changed = await service.apply(preview.id)
+    assert option.city == "Karachi"
+    await service.revert(changed.id)
+    assert option.city == "Lahore"
+
+
+async def test_reverting_an_import_from_before_cities_keeps_the_city(world: World) -> None:
+    """Snapshots written before 2026-10-27 have no city: revert must not clear it."""
+    await apply_file(world, "6205,SKF,KBH,2RS,P-1,10,,")
+    world.clock.advance(minutes=1)
+    second = await apply_file(world, "6205,SKF,KBH,2RS,P-2,10,,")
+    record = await world.catalog_import_service().get(second)
+    assert record.snapshot is not None
+    for option_snapshot in record.snapshot["options"]:
+        del option_snapshot["city"]  # as an old snapshot looks
+    option = world.catalog.options[option_by_type(world, "2RS")]
+    option.city = "Lahore"  # set by hand since
+
+    await world.catalog_import_service().revert(second)
+    assert (option.supplier_part_no, option.city) == ("P-1", "Lahore")

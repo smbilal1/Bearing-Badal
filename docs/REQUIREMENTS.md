@@ -110,13 +110,14 @@ A single stack shared between admin panel and public website is preferred; the p
 
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-CAT-1 | Search by bearing number, brand, or supplier. | M |
+| FR-CAT-1 | Search by bearing number or brand. *Changed 2026-10-27: customers can no longer search by supplier; suppliers are internal and never shown to customers.* | M |
 | FR-CAT-2 | Search is tolerant of formatting (case, spaces, dashes: `6205-2RS` ≈ `6205 2rs`) and supports prefix matching. | M |
-| FR-CAT-3 | A bearing number groups multiple **options** (type / brand / supplier variants). Detail view lists all active options. | M |
-| FR-CAT-4 | Filter and sort results by brand and supplier. | M |
+| FR-CAT-3 | A bearing number has several **options** (brand / type variants). Search returns **one result per option** (one card per bearing number and brand) carrying the option id used for the availability check and the quote. Detail view lists all active options. *Changed 2026-10-27; previously results were grouped by bearing number.* | M |
+| FR-CAT-4 | Filter results by **brand** (the company filter) and **city**. Each search also returns the filter choices found in its results (each list ignores its own filter). *Changed 2026-10-27; previously brand and supplier.* | M |
 | FR-CAT-5 | Paginated results (cursor or offset), sensible max page size. | M |
 | FR-CAT-6 | Search backed by Postgres (trigram `pg_trgm` + normalised search column); no external search engine in v1. | S |
 | FR-CAT-7 | Inactive/discontinued options are hidden from customers. | M |
+| FR-CAT-8 | Each option has an optional **city** (where it is offered), set by admins or the catalog import, stored with one capitalisation (`lahore` → `Lahore`). Options without a city appear only when no city filter is chosen. *Added 2026-10-27.* | M |
 
 ### 5.3 Availability Check
 
@@ -258,7 +259,7 @@ Raised by this review (not in source):
 
 ## 13. Acceptance Criteria (key scenarios)
 
-1. A customer searching `6205` sees all options grouped under that bearing; no response field anywhere contains a stock number.
+1. A customer searching `6205` sees one result per brand of that bearing (changed 2026-10-27; previously grouped under the bearing); no response field anywhere contains a stock number or a supplier.
 2. Checking qty 50 with 80 in stock → "Available"; qty 100 → "Not available in that quantity" (or the Q2 variant). Responses are identical in shape and do not differ in any hint of quantity.
 3. Requesting a quote creates exactly one record even if the request is sent twice; the email to us is queued; the request exists even if the email provider is down, and the email is delivered after recovery.
 4. A deactivated customer's next app request and next WhatsApp message are both refused.

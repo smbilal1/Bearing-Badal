@@ -453,6 +453,7 @@ class World:
         supplier: str = "Karachi Bearing House",
         supplier_emails: tuple[str, ...] = ("sales@kbh.example",),
         type: str | None = "2RS",
+        city: str | None = None,
     ) -> OptionAdminRow:
         """An active option with its bearing, brand and supplier, reusing those by name."""
         catalog = self.catalog_admin_service()
@@ -474,6 +475,7 @@ class World:
             brand_id=brand_row.id,
             supplier_id=supplier_row.id,
             type=type,
+            city=city,
             qty=stock,
         )
 

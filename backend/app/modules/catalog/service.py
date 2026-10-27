@@ -9,7 +9,13 @@ from dataclasses import dataclass
 
 from app.core.exceptions import NotFoundError
 from app.modules.catalog.models import Bearing, Brand
-from app.modules.catalog.repository import CatalogRepository, OptionRow
+from app.modules.catalog.normalize import normalize_city
+from app.modules.catalog.repository import (
+    CatalogRepository,
+    ListingFilters,
+    ListingRow,
+    OptionRow,
+)
 
 MAX_PAGE_SIZE = 50
 MAX_TERM_LENGTH = 100
@@ -19,6 +25,13 @@ MAX_TERM_LENGTH = 100
 class BearingWithOptions:
     bearing: Bearing
     options: list[OptionRow]
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    items: list[ListingRow]
+    total: int
+    filters: ListingFilters
 
 
 class CatalogService:
@@ -34,31 +47,23 @@ class CatalogService:
         *,
         q: str | None = None,
         brand_id: uuid.UUID | None = None,
-        supplier_id: uuid.UUID | None = None,
+        city: str | None = None,
         offset: int = 0,
         limit: int = 20,
-    ) -> tuple[list[BearingWithOptions], int]:
-        """Matching bearings with their active options grouped under them. With a brand or
-        supplier filter, only the options that match it are listed."""
+    ) -> SearchResult:
+        """One result per active option (one card per bearing and brand), with the brand and
+        city choices for this search (changed 2026-10-27; previously grouped by bearing)."""
         term = (q or "").strip()[:MAX_TERM_LENGTH] or None
-        bearings, total = await self.catalog.search_bearings(
+        clean_city = normalize_city(city)
+        items, total = await self.catalog.search_listings(
             q=term,
             brand_id=brand_id,
-            supplier_id=supplier_id,
-            active_only=True,
+            city=clean_city,
             offset=max(offset, 0),
             limit=min(max(limit, 1), MAX_PAGE_SIZE),
         )
-        options = await self.catalog.options_for_bearings(
-            [b.id for b in bearings],
-            active_only=True,
-            brand_id=brand_id,
-            supplier_id=supplier_id,
-        )
-        by_bearing: dict[uuid.UUID, list[OptionRow]] = {b.id: [] for b in bearings}
-        for row in options:
-            by_bearing[row.option.bearing_id].append(row)
-        return [BearingWithOptions(b, by_bearing[b.id]) for b in bearings], total
+        filters = await self.catalog.listing_filters(q=term, brand_id=brand_id, city=clean_city)
+        return SearchResult(items=items, total=total, filters=filters)
 
     async def get_bearing(self, bearing_id: uuid.UUID) -> BearingWithOptions:
         """An active bearing with all its active options; 404 if hidden or without options."""

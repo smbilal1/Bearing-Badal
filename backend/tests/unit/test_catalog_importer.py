@@ -230,6 +230,7 @@ def valid_row(**overrides: object) -> ValidRow:
         "supplier_id": KBH.id,
         "type": "2RS",
         "supplier_part_no": None,
+        "city": None,
         "description": None,
         "qty": None,
         "is_active": None,
@@ -295,7 +296,9 @@ def test_plan_updates_only_what_changed_and_keeps_blank_fields() -> None:
         "created_bearing_ids": [],
         "created_option_ids": [],
         "bearings": [{"id": str(bearing_id), "description": "old description"}],
-        "options": [{"id": str(option_id), "supplier_part_no": "P-1", "is_active": True}],
+        "options": [
+            {"id": str(option_id), "supplier_part_no": "P-1", "is_active": True, "city": None}
+        ],
         "stock": [{"option_id": str(option_id), "qty": 10}],
     }
 

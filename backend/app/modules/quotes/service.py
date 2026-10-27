@@ -232,6 +232,7 @@ class QuoteService:
             brand=option.brand_name,
             type=option.type,
             supplier=option.supplier_name,
+            city=option.city,
             customer_company=customer.company_name,
             customer_email=customer.email,
             customer_contact=customer.contact_name,
