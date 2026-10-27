@@ -2,21 +2,45 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.modules.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from app.modules.auth.service import IssuedTokens
 
 
 class CustomerLoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    email: str = Field(min_length=3, max_length=254, examples=["buyer@company.com"])
     password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
 
 
 class SetPasswordIn(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    email: str = Field(min_length=3, max_length=254)
     setup_code: str = Field(min_length=1, max_length=32, examples=["K7QM-3XPA-W9TD"])
     new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+
+class SignupIn(BaseModel):
+    email: EmailStr = Field(examples=["buyer@company.com"])
+    phone: str = Field(min_length=8, max_length=24, examples=["+923001234567"])
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+
+class VerifyEmailIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    code: str = Field(min_length=1, max_length=12, examples=["482913"])
+    # The password given at sign-up: proves the code is used by the person who signed up.
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+
+class ResendCodeIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class SignupAcceptedOut(BaseModel):
+    """Always the same answer, so the endpoint does not reveal which emails have accounts."""
+
+    message: str = "If this email can be registered, a verification code has been sent to it."
+    code_expires_in_seconds: int
 
 
 class AdminLoginIn(BaseModel):

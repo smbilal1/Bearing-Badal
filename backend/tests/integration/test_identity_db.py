@@ -42,16 +42,16 @@ async def test_rate_limit_increment_is_an_atomic_upsert(db: AsyncSession) -> Non
     assert await repo.count("itest:old", start) == 0
 
 
-async def test_usernames_are_case_insensitive_and_unique(
+async def test_emails_are_case_insensitive_and_unique(
     db: AsyncSession, integration_settings: Settings
 ) -> None:
     service = container.build_customer_admin_service(db, integration_settings)
-    customer, _ = await service.create(username="itest.case", company_name="Case Co")
-    found = await CustomerRepository(db).get_by_username("ITEST.CASE")
+    customer, _ = await service.create(email="itest.case@example.com", company_name="Case Co")
+    found = await CustomerRepository(db).get_by_email("ITEST.CASE@Example.com")
     assert found is not None and found.id == customer.id
 
     with pytest.raises(ConflictError):
-        await service.create(username="ITest.Case", company_name="Other")
+        await service.create(email="ITest.Case@example.com", company_name="Other")
     # The conflict only rolled back its savepoint; the session is still usable.
     assert await CustomerRepository(db).get(customer.id) is not None
 
@@ -60,8 +60,8 @@ async def test_active_phone_number_is_unique_but_reassignable(
     db: AsyncSession, integration_settings: Settings
 ) -> None:
     service = container.build_customer_admin_service(db, integration_settings)
-    first, _ = await service.create(username="itest.first", company_name="First")
-    second, _ = await service.create(username="itest.second", company_name="Second")
+    first, _ = await service.create(email="itest.first@example.com", company_name="First")
+    second, _ = await service.create(email="itest.second@example.com", company_name="Second")
     phone = await service.add_phone(first.id, "+923009990001")
 
     with pytest.raises(ConflictError):
@@ -75,7 +75,7 @@ async def test_database_rejects_malformed_phone_numbers(
     db: AsyncSession, integration_settings: Settings
 ) -> None:
     service = container.build_customer_admin_service(db, integration_settings)
-    customer, _ = await service.create(username="itest.phone", company_name="Phone Co")
+    customer, _ = await service.create(email="itest.phone@example.com", company_name="Phone Co")
     with pytest.raises(IntegrityError):
         async with db.begin_nested():
             db.add(CustomerPhone(id=uuid7(), customer_id=customer.id, phone_e164="03001234567"))
@@ -99,9 +99,11 @@ async def test_session_belongs_to_exactly_one_principal(db: AsyncSession) -> Non
 async def test_full_session_lifecycle(db: AsyncSession, integration_settings: Settings) -> None:
     admin = container.build_customer_admin_service(db, integration_settings)
     auth = container.build_auth_service(db, integration_settings)
-    customer, setup = await admin.create(username="itest.flow", company_name="Flow Co")
+    customer, setup = await admin.create(email="itest.flow@example.com", company_name="Flow Co")
 
-    issued = await auth.set_customer_password("itest.flow", setup.code, PASSWORD, client_ip=IP)
+    issued = await auth.set_customer_password(
+        "itest.flow@example.com", setup.code, PASSWORD, client_ip=IP
+    )
     assert (await auth.authenticate_customer(issued.access_token)).customer_id == customer.id
 
     rotated = await auth.refresh(issued.refresh_token, kind="customer")  # SELECT ... FOR UPDATE
@@ -122,8 +124,10 @@ async def test_guard_checks_is_active_even_without_revocation(
 ) -> None:
     admin = container.build_customer_admin_service(db, integration_settings)
     auth = container.build_auth_service(db, integration_settings)
-    customer, setup = await admin.create(username="itest.guard", company_name="Guard Co")
-    issued = await auth.set_customer_password("itest.guard", setup.code, PASSWORD, client_ip=IP)
+    customer, setup = await admin.create(email="itest.guard@example.com", company_name="Guard Co")
+    issued = await auth.set_customer_password(
+        "itest.guard@example.com", setup.code, PASSWORD, client_ip=IP
+    )
 
     await db.execute(
         text("UPDATE customers SET is_active = false WHERE id = :id"), {"id": customer.id}
@@ -137,25 +141,25 @@ async def test_lockout_uses_the_shared_counter_table(
 ) -> None:
     admin = container.build_customer_admin_service(db, integration_settings)
     auth = container.build_auth_service(db, integration_settings)
-    _, setup = await admin.create(username="itest.lock", company_name="Lock Co")
-    await auth.set_customer_password("itest.lock", setup.code, PASSWORD, client_ip=IP)
+    _, setup = await admin.create(email="itest.lock@example.com", company_name="Lock Co")
+    await auth.set_customer_password("itest.lock@example.com", setup.code, PASSWORD, client_ip=IP)
 
     for _ in range(integration_settings.login_max_failures):
         with pytest.raises(UnauthenticatedError):
-            await auth.login_customer("itest.lock", "wrong password", client_ip=IP)
+            await auth.login_customer("itest.lock@example.com", "wrong password", client_ip=IP)
     with pytest.raises(RateLimitedError):
-        await auth.login_customer("itest.lock", PASSWORD, client_ip=IP)
+        await auth.login_customer("itest.lock@example.com", PASSWORD, client_ip=IP)
 
 
 async def test_customer_search_escapes_wildcards(
     db: AsyncSession, integration_settings: Settings
 ) -> None:
     service = container.build_customer_admin_service(db, integration_settings)
-    await service.create(username="itest.search1", company_name="Bearing 100% Co")
-    await service.create(username="itest.search2", company_name="Bearing Hundred Co")
+    await service.create(email="itest.search1@example.com", company_name="Bearing 100% Co")
+    await service.create(email="itest.search2@example.com", company_name="Bearing Hundred Co")
     items, total = await service.search(q="100%")
-    assert total == 1 and items[0].username == "itest.search1"
-    _, inactive_total = await service.search(q="itest.search", is_active=False)
+    assert total == 1 and items[0].email == "itest.search1@example.com"
+    _, inactive_total = await service.search(q="itest.search", status="deactivated")
     assert inactive_total == 0
 
 
@@ -193,8 +197,10 @@ async def test_admin_accounts_and_sessions(
 
     # Audiences are separate in the real join queries too.
     customers = container.build_customer_admin_service(db, integration_settings)
-    _, setup = await customers.create(username="itest.cross", company_name="Cross Co")
-    customer = await auth.set_customer_password("itest.cross", setup.code, PASSWORD, client_ip=IP)
+    _, setup = await customers.create(email="itest.cross@example.com", company_name="Cross Co")
+    customer = await auth.set_customer_password(
+        "itest.cross@example.com", setup.code, PASSWORD, client_ip=IP
+    )
     with pytest.raises(UnauthenticatedError):
         await auth.authenticate_customer(rotated.access_token)
     with pytest.raises(UnauthenticatedError):

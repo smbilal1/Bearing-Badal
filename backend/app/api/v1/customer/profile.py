@@ -15,7 +15,10 @@ async def me(
     principal: CustomerPrincipal = Depends(get_current_customer),
     customers: CustomerService = Depends(get_customer_service),
 ) -> CustomerMeOut:
-    return CustomerMeOut.model_validate(await customers.get_profile(principal.customer_id))
+    """The signed-in customer, with access_status ("trial" or "approved") and, during the
+    trial, when it ends."""
+    customer, access = await customers.get_profile(principal.customer_id)
+    return CustomerMeOut.from_model(customer, access)
 
 
 @router.get("/app-config")

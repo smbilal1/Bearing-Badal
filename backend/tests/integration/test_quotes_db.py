@@ -50,8 +50,8 @@ async def seed(db: AsyncSession, settings: Settings) -> dict[str, Any]:
         type="2RS",
         qty=STOCK_SENTINEL,
     )
-    a, _ = await customers.create(username="qtest.a", company_name="QTest A")
-    b, _ = await customers.create(username="qtest.b", company_name="QTest B")
+    a, _ = await customers.create(email="qtest.a@example.com", company_name="QTest A")
+    b, _ = await customers.create(email="qtest.b@example.com", company_name="QTest B")
     admin = await admins.create(
         email="qtest.admin@example.com", full_name="Q", password="admin password 1", role="admin"
     )
@@ -72,6 +72,14 @@ async def test_stock_comparison_and_missing_row(
     assert await repo.has_stock(uuid.uuid4(), 1) is False  # no row: not available
 
 
+async def test_brand_filter_list(db: AsyncSession, integration_settings: Settings) -> None:
+    await seed(db, integration_settings)
+    catalog = container.build_catalog_admin_service(db)
+    await catalog.create_brand("QTest Empty")  # no options: not offered
+    names = [b.name for b in await container.build_catalog_service(db).brands()]
+    assert "QTest SKF" in names and "QTest Empty" not in names
+
+
 async def test_create_quote_end_to_end(db: AsyncSession, integration_settings: Settings) -> None:
     settings = settings_with_inbox(integration_settings)
     ids = await seed(db, settings)
@@ -83,6 +91,7 @@ async def test_create_quote_end_to_end(db: AsyncSession, integration_settings: S
         quantity=5,
         idempotency_key="qtest-1",
         channel="app",
+        reply_via="email",
     )
     quote = result.quote
     assert result.created and re.fullmatch(r"QR-\d{6,}", quote.reference)
@@ -114,10 +123,9 @@ async def test_create_quote_end_to_end(db: AsyncSession, integration_settings: S
         .scalars()
         .all()
     )
-    assert sorted((m.kind, m.status) for m in outbox) == [
-        ("quote_internal", "pending"),
-        ("quote_supplier", "pending"),
-    ]
+    # Only the business inbox is emailed (changed 2026-10-25).
+    assert [(m.kind, m.status) for m in outbox] == [("quote_internal", "pending")]
+    assert quote.reply_to == "qtest.a@example.com"
     for message in outbox:
         assert_no_stock_leak(message.payload)
 
@@ -128,6 +136,7 @@ async def test_create_quote_end_to_end(db: AsyncSession, integration_settings: S
         quantity=5,
         idempotency_key="qtest-1",
         channel="app",
+        reply_via="email",
     )
     assert (again.created, again.quote.id) == (False, quote.id)
     scarce = await container.build_catalog_admin_service(db).create_option(
@@ -137,12 +146,38 @@ async def test_create_quote_end_to_end(db: AsyncSession, integration_settings: S
         type="ZZ",
         qty=3,
     )
+    # Not available: refused without consent, and the refused check is kept (counted).
+    with pytest.raises(ConflictError) as exc:
+        await service.create_quote(
+            customer_id=ids["a"].id,
+            option_id=scarce.option.id,
+            quantity=4,
+            idempotency_key="qtest-2",
+            channel="app",
+            reply_via="email",
+        )
+    assert exc.value.code == "order_consent_required"
+    refused = (
+        (
+            await db.execute(
+                select(AvailabilityCheck).where(
+                    AvailabilityCheck.customer_id == ids["a"].id,
+                    AvailabilityCheck.option_id == scarce.option.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [(c.source, c.is_available) for c in refused] == [("quote", False)]
     second = await service.create_quote(
         customer_id=ids["a"].id,
         option_id=scarce.option.id,
         quantity=4,
         idempotency_key="qtest-2",
         channel="app",
+        reply_via="email",
+        order_consent=True,
     )
     assert second.quote.is_backorder is True
     assert int(second.quote.reference[3:]) > int(quote.reference[3:])
@@ -160,6 +195,7 @@ async def test_idempotency_unique_violation_is_reported_not_raised(
         quantity=1,
         idempotency_key="qtest-race",
         channel="app",
+        reply_via="email",
     )
     repo = QuoteRepository(db)
     duplicate = type(first.quote)(
@@ -188,6 +224,7 @@ async def test_customers_are_isolated(db: AsyncSession, integration_settings: Se
             quantity=1,
             idempotency_key="qtest-iso",
             channel="app",
+            reply_via="email",
         )
     ).quote
     with pytest.raises(NotFoundError):
@@ -208,6 +245,7 @@ async def test_outbox_unique_per_quote_and_kind(
             quantity=1,
             idempotency_key="qtest-uq",
             channel="app",
+            reply_via="email",
         )
     ).quote
     with pytest.raises(IntegrityError):
@@ -236,6 +274,7 @@ async def test_outbox_dispatch_retry_and_send(
             quantity=1,
             idempotency_key="qtest-send",
             channel="app",
+            reply_via="email",
         )
     ).quote
     # Other tests' rows are rolled back, but pending rows may exist on a shared branch: only
@@ -278,9 +317,8 @@ async def test_outbox_dispatch_retry_and_send(
         .all()
     )
     assert all(m.status == "sent" and m.provider_message_id for m in rows)
-    assert {m.subject for m in sender.sent} >= {
-        f"Quote request {quote.reference}: QT-6205-2RS x 1",
-        f"Request for quotation {quote.reference}: QT-6205-2RS x 1",
+    assert f"Quote request {quote.reference}: QT-6205-2RS x 1 (reply via Email)" in {
+        m.subject for m in sender.sent
     }
 
 
@@ -296,6 +334,7 @@ async def test_status_change_locks_and_records(
             quantity=1,
             idempotency_key="qtest-status",
             channel="app",
+            reply_via="email",
         )
     ).quote
     admin = container.build_quote_admin_service(db)
@@ -318,6 +357,7 @@ async def test_quoted_option_blocks_hard_delete(
         quantity=1,
         idempotency_key="qtest-fk",
         channel="app",
+        reply_via="email",
     )
     with pytest.raises(IntegrityError):
         async with db.begin_nested():

@@ -43,7 +43,7 @@ python -m app.workers.outbox_worker           # separate process
 
 ### First admin
 
-There is no sign-up. Create the first admin account from the command line (prompts for the
+Admins cannot sign up. Create the first admin account from the command line (prompts for the
 password, minimum 10 characters):
 
 ```sh
@@ -52,7 +52,8 @@ python -m app.cli create-admin --email staff@example.com --name "Staff" --role s
 ```
 
 `admin` can manage customers, the catalog, stock, imports and settings; `staff` can view
-customers and the catalog but not change them. Both can manage quote requests.
+customers and the catalog but not change them. Both can manage quote requests. Only `admin`
+can approve signed-up customers.
 
 ## Catalog (admin API)
 
@@ -86,15 +87,27 @@ All under `/api/v1/customer`, with the customer's bearer token. Stock is never r
 
 | Endpoint | Notes |
 |---|---|
-| `GET bearings?q=&brand_id=&supplier_id=&offset=&limit=` | `{items, total}`; each bearing lists its active options. Offset paging, `limit` ≤ 50 |
+| `GET brands` | the company filter: `[{id, name}]`, active brands that have bearings to offer |
+| `GET bearings?q=&brand_id=&supplier_id=&offset=&limit=` | `{items, total}`; each bearing lists its active options. With `brand_id`, only bearings with an option of that brand. Offset paging, `limit` ≤ 50 |
 | `GET bearings/{id}` | 404 `bearing_not_found` if hidden |
 | `POST availability` `{option_id, quantity}` | `{"available": true\|false}`, same shape either way. `quantity` must be a JSON integer, 1 to 100,000 |
-| `POST quotes` `{option_id, quantity, note?}` | **Requires `Idempotency-Key`** (a new UUID per tap; reuse it on retry). 201 new, 200 replay of the same key, 409 `idempotency_key_reused` if the key was used for a different option/quantity |
+| `POST quotes` `{option_id, quantity, reply_via, order_consent?, note?}` | `reply_via`: `email` or `whatsapp`. **Requires `Idempotency-Key`** (a new UUID per tap; reuse it on retry). 201 new, 200 replay of the same key, 409 `idempotency_key_reused` if the key was used for a different option/quantity/reply_via |
 | `GET quotes?status=&offset=&limit=` | own quotes, newest first |
 | `GET quotes/{id}` | 404 for any quote that is not the caller's |
 
-- The server re-checks availability when a quote is created. Not available is not an error:
-  the quote is created with `is_backorder: true` (longer lead time, Q2).
+- **The flow:** search (optionally filtered by brand) → `POST availability` → if available,
+  `POST quotes` with the customer's reply choice. If not available, the app shows "not
+  available, but we can order it for you"; if the customer agrees, `POST quotes` with
+  `order_consent: true` creates an **order request** (`is_backorder: true`).
+- The server re-checks availability when a quote is created. Not available without
+  `order_consent: true`: 409 `order_consent_required` (nothing is created; the same
+  Idempotency-Key can be sent again with consent). This can happen even after
+  `POST availability` said `true`, if stock changed in between: the app should then show the
+  same "we can order it for you" prompt.
+- `reply_via: whatsapp` replies go to the account's phone number; an account without one
+  gets 422 `phone_required`. `reply_to` in the response shows where we will reply.
+- Only the business inbox is emailed (`BUSINESS_INBOX_EMAIL`); suppliers are not. Our team
+  replies to the customer manually by the chosen channel, then marks the request `quoted`.
 - **Check budget (FR-AV-4):** per customer, 10 checks per option per day and 200 per day
   overall (`AVAILABILITY_*` settings). A quote's re-check counts too. Over the budget:
   429 `availability_limit_reached`.
@@ -103,28 +116,47 @@ All under `/api/v1/customer`, with the customer's bearer token. Stock is never r
 ## Quotes (admin API)
 
 Under `/api/v1/admin/quotes`: list with `status`, `customer_id`, `supplier_id`, `channel`,
-`created_from`/`created_to` and `q` (reference, bearing number or company); `GET {id}` (with
+`reply_via`, `is_backorder` (true: order requests), `created_from`/`created_to` and `q`
+(reference, bearing number, company or email); `GET {id}` (with
 status history and email delivery status); `POST {id}/status` `{status, note?}`;
 `GET {id}/emails`. Allowed: `requested → quoted → closed`, and `cancelled` from either open
 state.
 
 ## Emails and the outbox worker
 
-Each quote queues two emails in the `outbox` table in the same transaction: one to
-`BUSINESS_INBOX_EMAIL`, one To/Cc the supplier's active addresses. The worker
-(`python -m app.workers.outbox_worker`) sends them and retries with backoff (30 s doubling,
-capped at 1 h, `OUTBOX_MAX_ATTEMPTS` tries). If there is no recipient (no inbox configured, or
-a supplier without an active address) the row is stored as `failed` with the reason, visible
-under `GET /api/v1/admin/quotes/{id}/emails`; the quote itself is never lost.
+Each quote queues one email to `BUSINESS_INBOX_EMAIL` in the `outbox` table in the same
+transaction (suppliers are not emailed since 2026-10-25). It says whether it is a quote request
+(in stock) or an order request (not in stock, customer agreed), and how and where to reply. The
+worker (`python -m app.workers.outbox_worker`) sends it and retries with backoff (30 s
+doubling, capped at 1 h, `OUTBOX_MAX_ATTEMPTS` tries). If no inbox is configured the row is
+stored as `failed` with the reason, visible under `GET /api/v1/admin/quotes/{id}/emails`; the
+quote itself is never lost.
 
 > Only `EMAIL_PROVIDER=fake` exists until a provider is chosen (FR-MAIL-3). It logs instead of
 > sending, and the worker refuses to start with it when `ENV=prod`.
 
 ## Auth contract for client apps
 
-- Customers are created by an admin, who receives a **one-time setup code** (shown once). The
-  app calls `POST /api/v1/customer/auth/set-password` with username + setup code + new password
-  and gets a session back. After that: `POST /api/v1/customer/auth/login`.
+- Customers log in with **email + password**: `POST /api/v1/customer/auth/login`.
+- **Self sign-up** (FR-AUTH-9):
+  1. `POST /api/v1/customer/auth/signup` `{email, phone, password}` returns `202` and emails a
+     6-digit code (valid 10 minutes). Same answer for an email that already has an account (it
+     gets no code), so the endpoint does not reveal who is registered.
+  2. `POST /api/v1/customer/auth/verify-email` `{email, code, password}` (the same password)
+     creates the account, starts the **7-day trial** and returns tokens. Wrong or expired code:
+     401 `invalid_code`; after 5 wrong tries the code stops working.
+  3. `POST /api/v1/customer/auth/resend-code` `{email}`: a new code, at most once a minute.
+  - Phone numbers must be in international format (`+923001234567`).
+  - `GET /api/v1/customer/me` returns `access_status` (`trial` / `approved`) and `trial_ends_at`.
+  - After the trial, an unapproved account gets 403 `trial_expired` on login, and its sessions
+    stop working (401 on the next request, refresh refused).
+  - Admins approve with `POST /api/v1/admin/customers/{id}/approve`; find accounts waiting
+    with `GET /api/v1/admin/customers?status=trial_expired` (or `status=trial`).
+  - Locally (fake email provider) the code appears in the **outbox worker's log** as the email
+    subject `Your verification code: 123456`, so run `python -m app.workers.outbox_worker`.
+- Customers created by an admin are approved at once and get a **one-time setup code** (shown
+  once to the admin). The app calls `POST /api/v1/customer/auth/set-password` with email +
+  setup code + new password and gets a session back.
 - Send `Authorization: Bearer <access_token>`. Access tokens live 15 minutes.
 - On `401`, call `POST …/auth/refresh` with the refresh token. **Refresh rotates both tokens**:
   store the new pair and discard the old one. Never run two refreshes in parallel with the same
@@ -134,7 +166,7 @@ under `GET /api/v1/admin/quotes/{id}/emails`; the quote itself is never lost.
 - `GET /api/v1/customer/app-config` (no login) returns `min_mobile_version`; apps below it must
   force an update.
 - Errors are always `{"code", "message"}`; branch on `code` (e.g. `invalid_credentials`,
-  `too_many_attempts`, `account_disabled`, `invalid_session`).
+  `too_many_attempts`, `account_disabled`, `trial_expired`, `invalid_code`, `invalid_session`).
 
 ## Checks
 

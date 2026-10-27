@@ -12,7 +12,7 @@ from app.core.exceptions import (
 from app.modules.catalog.admin_repository import OptionAdminRow
 from app.modules.customers.models import Customer
 from app.modules.quotes.models import QuoteRequest
-from app.modules.quotes.service import NO_INBOX, NO_SUPPLIER_EMAIL, CreatedQuote
+from app.modules.quotes.service import NO_INBOX, CreatedQuote, ReplyVia
 from app.modules.quotes.status import can_transition, format_reference
 from tests.br1 import STOCK_SENTINEL, assert_no_stock_leak
 from tests.fakes import BUSINESS_INBOX, World
@@ -30,6 +30,8 @@ async def create(
     qty: int = 10,
     key: str = "key-1",
     note: str | None = None,
+    reply_via: ReplyVia = "email",
+    order_consent: bool = False,
 ) -> CreatedQuote:
     return await world.quote_service().create_quote(
         customer_id=customer.id,
@@ -37,6 +39,8 @@ async def create(
         quantity=qty,
         idempotency_key=key,
         channel="app",
+        reply_via=reply_via,
+        order_consent=order_consent,
         note=note,
     )
 
@@ -63,7 +67,9 @@ def test_status_transitions() -> None:
     assert not can_transition("cancelled", "quoted")
 
 
-async def test_create_quote_snapshots_and_queues_both_emails(world: World) -> None:
+async def test_create_quote_snapshots_and_emails_only_the_business_inbox(
+    world: World,
+) -> None:
     customer = await world.active_customer()
     option = await world.option(stock=STOCK_SENTINEL)
 
@@ -82,6 +88,7 @@ async def test_create_quote_snapshots_and_queues_both_emails(world: World) -> No
     )
     assert quote.snapshot_supplier == "Karachi Bearing House"
     assert quote.customer_note == "Need by Friday"
+    assert (quote.reply_via, quote.reply_to) == ("email", "acme@example.com")
 
     [history] = world.quotes.history
     assert (history.from_status, history.to_status, history.changed_by_admin_id) == (
@@ -93,31 +100,93 @@ async def test_create_quote_snapshots_and_queues_both_emails(world: World) -> No
     [check] = world.quotes.checks
     assert check["source"] == "quote"
 
-    emails = {m.kind: m for m in world.quotes.outbox.values()}
-    assert set(emails) == {"quote_internal", "quote_supplier"}
-    assert all(m.status == "pending" and m.quote_id == quote.id for m in emails.values())
-    assert emails["quote_internal"].payload["to"] == [BUSINESS_INBOX]
-    assert emails["quote_supplier"].payload["to"] == ["sales@kbh.example"]
-    for message in emails.values():
-        assert "QR-000001" in message.payload["subject"]
-        assert "Acme Traders" in message.payload["body_text"]
-        assert "6205-2RS" in message.payload["body_text"]
-        assert_no_stock_leak(message.payload)  # BR-1, FR-MAIL-2
-    # Internal notes stay internal.
-    assert "Need by Friday" in emails["quote_internal"].payload["body_text"]
-    assert "Need by Friday" not in emails["quote_supplier"].payload["body_text"]
+    # Changed 2026-10-25: one email, to the business inbox; suppliers are not emailed.
+    [message] = world.quotes.outbox.values()
+    assert (message.kind, message.status, message.quote_id) == (
+        "quote_internal",
+        "pending",
+        quote.id,
+    )
+    assert message.payload["to"] == [BUSINESS_INBOX]
+    assert message.payload["subject"].startswith("Quote request QR-000001")
+    body = message.payload["body_text"]
+    for text in ("Acme Traders", "6205-2RS", "Need by Friday", "Email: acme@example.com"):
+        assert text in body
+    assert "In stock" in body
+    assert_no_stock_leak(message.payload)  # BR-1
 
 
-async def test_unavailable_quantity_creates_a_backorder(world: World) -> None:
-    """Q2: 'quote anyway'. The client never says whether it is available; the server checks."""
+async def test_unavailable_quantity_needs_the_customers_consent(world: World) -> None:
+    """Not in stock: refused unless the customer agreed that we order it. The client never says
+    whether it is available; the server checks."""
     customer = await world.active_customer()
     option = await world.option(stock=5)
-    quote = (await create(world, customer, option, qty=6)).quote
+    with pytest.raises(ConflictError) as exc:
+        await create(world, customer, option, qty=6)
+    assert exc.value.code == "order_consent_required"
+    assert world.quotes.quotes == {} and world.quotes.outbox == {}
+
+
+async def test_refused_request_still_uses_the_check_budget(world: World) -> None:
+    """The refused re-check is committed, not rolled back: otherwise quote requests without
+    consent would be a free, unlimited stock probe (BR-1, FR-AV-4)."""
+    customer = await world.active_customer()
+    option = await world.option(stock=5)
+    limit = world.availability_policy.checks_per_option_per_day
+    commits = world.uow.commits
+    for i in range(limit):
+        with pytest.raises(ConflictError):
+            await create(world, customer, option, qty=6, key=f"k{i}")
+    assert len(world.quotes.checks) == limit
+    assert world.uow.commits == commits + limit
+    with pytest.raises(RateLimitedError):
+        await create(world, customer, option, qty=6, key="one-more", order_consent=True)
+
+
+async def test_order_request_with_consent(world: World) -> None:
+    customer = await world.active_customer()
+    option = await world.option(stock=5)
+    quote = (await create(world, customer, option, qty=6, order_consent=True)).quote
     assert quote.is_backorder is True
-    internal = next(m for m in world.quotes.outbox.values() if m.kind == "quote_internal")
-    supplier = next(m for m in world.quotes.outbox.values() if m.kind == "quote_supplier")
-    assert "backorder" in internal.payload["body_text"]
-    assert "backorder" not in supplier.payload["body_text"]
+    [message] = world.quotes.outbox.values()
+    assert message.payload["subject"].startswith("Order request QR-000001")
+    body = message.payload["body_text"]
+    assert "agreed that we order it" in body and "Not in stock" in body
+    assert_no_stock_leak(message.payload)
+
+
+async def test_consent_is_ignored_when_in_stock(world: World) -> None:
+    customer = await world.active_customer()
+    option = await world.option(stock=5)
+    quote = (await create(world, customer, option, qty=5, order_consent=True)).quote
+    assert quote.is_backorder is False
+
+
+async def test_whatsapp_reply_goes_to_the_customers_phone(world: World) -> None:
+    customer = await world.active_customer(phone="+923001234567")
+    option = await world.option()
+    quote = (await create(world, customer, option, reply_via="whatsapp")).quote
+    assert (quote.reply_via, quote.reply_to) == ("whatsapp", "+923001234567")
+    [message] = world.quotes.outbox.values()
+    assert "(reply via WhatsApp)" in message.payload["subject"]
+    assert "WhatsApp: +923001234567" in message.payload["body_text"]
+
+
+async def test_whatsapp_reply_needs_a_phone_number(world: World) -> None:
+    customer = await world.active_customer()  # admin-created without a phone
+    option = await world.option()
+    with pytest.raises(InvalidInputError) as exc:
+        await create(world, customer, option, reply_via="whatsapp")
+    assert exc.value.code == "phone_required"
+    assert world.quotes.checks == []  # refused before the stock check
+
+
+async def test_unknown_reply_channel_is_rejected(world: World) -> None:
+    customer = await world.active_customer()
+    option = await world.option()
+    with pytest.raises(InvalidInputError) as exc:
+        await create(world, customer, option, reply_via="sms")  # type: ignore[arg-type]
+    assert exc.value.code == "invalid_reply_via"
 
 
 async def test_retry_with_the_same_key_returns_the_original(world: World) -> None:
@@ -129,7 +198,7 @@ async def test_retry_with_the_same_key_returns_the_original(world: World) -> Non
     assert again.created is False
     assert again.quote.id == first.quote.id
     assert len(world.quotes.quotes) == 1
-    assert len(world.quotes.outbox) == 2
+    assert len(world.quotes.outbox) == 1
     assert len(world.quotes.checks) == 1  # a retry does not use the check budget
 
 
@@ -140,12 +209,16 @@ async def test_same_key_for_a_different_request_is_a_conflict(world: World) -> N
     with pytest.raises(ConflictError) as exc:
         await create(world, customer, option, qty=11)
     assert exc.value.code == "idempotency_key_reused"
+    customer.phone_e164 = "+923001234567"
+    with pytest.raises(ConflictError) as exc:
+        await create(world, customer, option, qty=10, reply_via="whatsapp")
+    assert exc.value.code == "idempotency_key_reused"
 
 
 async def test_keys_are_per_customer(world: World) -> None:
     option = await world.option()
     a = await world.active_customer()
-    b = await world.active_customer(username="other")
+    b = await world.active_customer(email="other@example.com")
     qa = await create(world, a, option, key="same")
     qb = await create(world, b, option, key="same")
     assert qa.quote.id != qb.quote.id
@@ -165,6 +238,8 @@ async def test_concurrent_duplicate_returns_the_winner(world: World) -> None:
         channel="app",
         status="requested",
         is_backorder=False,
+        reply_via="email",
+        reply_to="acme@example.com",
         idempotency_key="key-1",
         snapshot_bearing_number="6205-2RS",
         snapshot_brand="SKF",
@@ -210,17 +285,8 @@ async def test_inactive_option_cannot_be_quoted(world: World) -> None:
         await create(world, customer, option)
 
 
-async def test_supplier_without_email_still_gets_the_quote(world: World) -> None:
-    """The quote is never lost: the unaddressed email is stored as failed, visible to admins."""
-    customer = await world.active_customer()
-    option = await world.option(supplier="No Mail Ltd", supplier_emails=())
-    quote = (await create(world, customer, option)).quote
-    supplier = next(m for m in world.quotes.outbox.values() if m.kind == "quote_supplier")
-    assert quote.reference
-    assert (supplier.status, supplier.last_error) == ("failed", NO_SUPPLIER_EMAIL)
-
-
 async def test_missing_business_inbox_is_visible(world: World) -> None:
+    """The quote is never lost: the unaddressed email is stored as failed, visible to admins."""
     world.business_inbox = []
     customer = await world.active_customer()
     option = await world.option()
@@ -229,22 +295,11 @@ async def test_missing_business_inbox_is_visible(world: World) -> None:
     assert (internal.status, internal.last_error) == ("failed", NO_INBOX)
 
 
-async def test_cc_only_supplier_addresses_are_used_as_to(world: World) -> None:
-    customer = await world.active_customer()
-    option = await world.option()
-    for email in world.catalog.supplier_emails.values():
-        email.kind = "cc"
-    await create(world, customer, option)
-    supplier = next(m for m in world.quotes.outbox.values() if m.kind == "quote_supplier")
-    assert supplier.payload["to"] == ["sales@kbh.example"]
-    assert supplier.payload["cc"] == []
-
-
 async def test_history_is_scoped_to_the_customer(world: World) -> None:
     """BR-5: customer B cannot see customer A's quote, by list or by id."""
     option = await world.option()
     a = await world.active_customer()
-    b = await world.active_customer(username="other")
+    b = await world.active_customer(email="other@example.com")
     quote = (await create(world, a, option)).quote
     service = world.quote_service()
 

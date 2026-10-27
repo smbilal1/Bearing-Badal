@@ -19,7 +19,8 @@ IDEMPOTENCY_CONSTRAINT = "uq_quote_requests_customer_id_idempotency_key"
 @dataclass(frozen=True)
 class QuoteAdminRow:
     quote: QuoteRequest
-    customer_company: str
+    customer_company: str | None
+    customer_email: str
 
 
 @dataclass(frozen=True)
@@ -28,9 +29,11 @@ class QuoteFilters:
     customer_id: uuid.UUID | None = None
     supplier_id: uuid.UUID | None = None
     channel: str | None = None
+    reply_via: str | None = None
+    is_backorder: bool | None = None  # True: order requests only; False: quote requests only
     created_from: datetime | None = None
     created_to: datetime | None = None
-    q: str | None = None  # reference, bearing number or customer company
+    q: str | None = None  # reference, bearing number, customer company or email
 
 
 class QuoteRepository:
@@ -102,12 +105,12 @@ class QuoteRepository:
 
     async def get(self, quote_id: uuid.UUID) -> QuoteAdminRow | None:
         stmt = (
-            select(QuoteRequest, Customer.company_name)
+            select(QuoteRequest, Customer.company_name, Customer.email)
             .join(Customer, Customer.id == QuoteRequest.customer_id)
             .where(QuoteRequest.id == quote_id)
         )
         row = (await self.session.execute(stmt)).one_or_none()
-        return QuoteAdminRow(row[0], row[1]) if row else None
+        return QuoteAdminRow(row[0], row[1], row[2]) if row else None
 
     async def get_for_update(self, quote_id: uuid.UUID) -> QuoteRequest | None:
         """Locks the row so concurrent status changes record the right from_status."""
@@ -126,6 +129,10 @@ class QuoteRepository:
             conditions.append(QuoteRequest.supplier_id == filters.supplier_id)
         if filters.channel is not None:
             conditions.append(QuoteRequest.channel == filters.channel)
+        if filters.reply_via is not None:
+            conditions.append(QuoteRequest.reply_via == filters.reply_via)
+        if filters.is_backorder is not None:
+            conditions.append(QuoteRequest.is_backorder.is_(filters.is_backorder))
         if filters.created_from is not None:
             conditions.append(QuoteRequest.created_at >= filters.created_from)
         if filters.created_to is not None:
@@ -137,9 +144,10 @@ class QuoteRepository:
                     QuoteRequest.reference.ilike(pattern),
                     QuoteRequest.snapshot_bearing_number.ilike(pattern),
                     Customer.company_name.ilike(pattern),
+                    Customer.email.ilike(pattern),
                 )
             )
-        base = select(QuoteRequest, Customer.company_name).join(
+        base = select(QuoteRequest, Customer.company_name, Customer.email).join(
             Customer, Customer.id == QuoteRequest.customer_id
         )
         total = (
@@ -154,7 +162,7 @@ class QuoteRepository:
             .limit(limit)
         )
         rows = (await self.session.execute(stmt)).all()
-        return [QuoteAdminRow(q, company) for q, company in rows], total
+        return [QuoteAdminRow(q, company, email) for q, company, email in rows], total
 
     async def history(self, quote_id: uuid.UUID) -> list[QuoteStatusHistory]:
         stmt = (

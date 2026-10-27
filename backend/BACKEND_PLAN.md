@@ -2,7 +2,7 @@
 
 Companion to [REQUIREMENTS.md](REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [DATABASE.md](DATABASE.md).
 Status: v0.1 draft. Scope: `backend/` only.
-Progress: **B1 done, B2 done, B3 built, B4 built** (integration tests for B2–B4 pending a Neon test branch; B3's "done when" also needs a real catalog file to settle the bearing-number normaliser; B4 sends email through the fake provider until FR-MAIL-3's provider is chosen; see backend/README.md).
+Progress: **B1 done, B2 done, B3 built, B4 built, self sign-up built, new request flow built** (requirement changes 2026-10-25: FR-AUTH-9, migration 0006; reply channel, order consent, no supplier email, brand list: FR-Q-10, FR-AV-6, migration 0007) (integration tests for B2–B4 pending a Neon test branch; B3's "done when" also needs a real catalog file to settle the bearing-number normaliser; B4 sends email through the fake provider until FR-MAIL-3's provider is chosen; see backend/README.md).
 
 Each phase ships something that runs and is tested on its own. **Every Must (M) requirement is built in the phase that introduces the feature it protects**: rate limits with their endpoints, admin quote management with quotes. Hardening holds only Should/Could items and launch checks.
 
@@ -42,7 +42,7 @@ Work is not blocked: each item has a default that the plan assumes until you dec
 | Q6 one supplier per option | B3 | Yes, one supplier |
 | Q7 stock source | B3 | Manual edits + CSV/Excel upload; no ERP sync |
 | Catalog sample data | B3 | **Needed:** a real export to fix the bearing-number normalisation rule (DATABASE §3.2) |
-| Q2 quote when unavailable | B4 | Offer "quote anyway", stored as `is_backorder = true` |
+| Q2 quote when unavailable | B4 | **Changed 2026-10-25:** "we can order it for you"; an order request (`is_backorder = true`) only with the customer's consent |
 | Email provider (FR-MAIL-3) | B4 | Behind the `EmailSender` interface; `FakeEmailSender` until chosen. SPF/DKIM before B6 |
 | Business time zone (NFR-9) | B4 (emails) | Asia/Karachi |
 | Q10 WhatsApp number + Meta verification | B5 | **Start during B1/B2:** Meta Business verification and template approval take days to weeks and are outside our control |
@@ -83,7 +83,8 @@ Work is not blocked: each item has a default that the plan assumes until you dec
 - **Rate-limit primitive** (Postgres-backed, `INSERT … ON CONFLICT … RETURNING count`) as a reusable guard, plus login throttling and lockout (FR-AUTH-5). Purge job for expired windows.
 - Guards: `get_current_customer` (rejects inactive customers on every request), `get_current_admin` with role check (`admin` / `staff`).
 - `modules/customers`: admin service for create, edit, activate/deactivate, credential reset, WhatsApp numbers (partial-unique phone), revoke all sessions.
-- Admin bootstrap: a CLI command to create the first admin (no public sign-up anywhere, FR-AUTH-1).
+- Admin bootstrap: a CLI command to create the first admin (admins cannot sign up).
+- *Added 2026-10-25 (FR-AUTH-9):* customer self sign-up with an emailed code, 7-day trial, admin approval; login by email (usernames dropped). Migration 0006. The WhatsApp bot (B5) must apply the same access rule (`app/modules/customers/access.py`) when it resolves a customer by phone.
 - `GET /api/v1/customer/app-config` returning `min_mobile_version` from `app_settings` (NFR-10).
 
 **Endpoints:** `POST /customer/auth/{login,refresh,logout,set-password}`, `GET /customer/me`; `POST /admin/auth/{login,refresh,logout}`; `/admin/customers` CRUD + `POST …/{id}/activate|deactivate|reset-credential|revoke-sessions`, `…/{id}/phones`.
@@ -134,6 +135,7 @@ Work is not blocked: each item has a default that the plan assumes until you dec
 - Migration step 5: `whatsapp_messages` (inbound), `whatsapp_sessions`.
 - `api/v1/webhooks/whatsapp.py`: verification handshake, `X-Hub-Signature-256` check, persist inbound message (unique `wa_message_id`), return `200` immediately. Webhook rate limit.
 - Inbound worker (ARCH §10 #1, recommended option): claim message → resolve active customer by active phone → unknown/inactive gets the fixed no-access reply only → load session (15-minute idle expiry) → state handler → services → save state + queue reply in `outbox` in one transaction.
+- *Added 2026-10-25:* requests from the bot need a `reply_via` (most likely `whatsapp`). `QuoteService` currently takes `reply_to` from `customers.phone_e164`; for the bot it should be the number that sent the message (it may be a `customer_phones` number), so pass it in.
 - `modules/whatsapp/states/`: `MENU`, `AWAIT_SEARCH_TERM`, `AWAIT_OPTION_CHOICE`, `AWAIT_QUANTITY`, `AWAIT_CONFIRM`; `0`/`menu` always returns to the menu; unknown input → help + menu; "My requests" (last N); "reply 9 for more" pagination (FR-WA-10). Domain exceptions mapped to fixed text (ARCH §4.11).
 - `integrations/whatsapp`: `WhatsAppClient` interface, `MetaCloudClient`, `FakeWhatsAppClient`; outbox worker handles `channel = 'whatsapp'`. 24-hour window tracking (last inbound time) and template messages outside it (FR-WA-9).
 

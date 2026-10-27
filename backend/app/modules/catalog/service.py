@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 
 from app.core.exceptions import NotFoundError
-from app.modules.catalog.models import Bearing
+from app.modules.catalog.models import Bearing, Brand
 from app.modules.catalog.repository import CatalogRepository, OptionRow
 
 MAX_PAGE_SIZE = 50
@@ -24,6 +24,10 @@ class BearingWithOptions:
 class CatalogService:
     def __init__(self, *, catalog: CatalogRepository) -> None:
         self.catalog = catalog
+
+    async def brands(self) -> list[Brand]:
+        """The brands a customer can filter by: active, with at least one orderable option."""
+        return await self.catalog.list_brands_with_options()
 
     async def search(
         self,

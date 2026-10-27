@@ -16,6 +16,7 @@ from app.modules.quotes.models import QuoteRequest
 from app.modules.quotes.repository import QuoteAdminRow
 
 type QuoteStatus = Literal["requested", "quoted", "closed", "cancelled"]
+type ReplyVia = Literal["email", "whatsapp"]
 
 # --- Customer audience -------------------------------------------------------------------
 
@@ -24,6 +25,11 @@ class QuoteCreateIn(BaseModel):
     option_id: uuid.UUID
     # strict: "50", 50.0 and true are rejected. The upper bound is the availability maximum.
     quantity: int = Field(strict=True, ge=1)
+    # How the customer wants our reply: to their email, or on WhatsApp to their phone number.
+    reply_via: ReplyVia
+    # The customer agrees that we order the bearing if this quantity is not in stock. Without
+    # it, a quantity that is not available is refused with 409 `order_consent_required`.
+    order_consent: bool = Field(default=False, strict=True)
     note: str | None = Field(default=None, max_length=500)  # FR-Q-8 (app only)
 
 
@@ -41,8 +47,10 @@ class QuoteCustomerOut(BaseModel):
     type: str | None = Field(validation_alias="snapshot_type")
     # The quantity the customer requested (their own input), not a stock level.
     quantity: int
-    # Q2: requested while not available in that quantity, so expect a longer lead time.
+    # Not available in that quantity: the customer asked us to order it (longer lead time).
     is_backorder: bool
+    reply_via: ReplyVia
+    reply_to: str  # the customer's own email or phone number we reply to
     note: str | None = Field(validation_alias="customer_note")
     channel: str
     created_at: datetime
@@ -67,7 +75,8 @@ class QuoteAdminOut(BaseModel):
     reference: str
     status: str
     customer_id: uuid.UUID
-    customer_company: str
+    customer_company: str | None
+    customer_email: str
     option_id: uuid.UUID
     supplier_id: uuid.UUID
     bearing_number: str
@@ -75,7 +84,9 @@ class QuoteAdminOut(BaseModel):
     supplier: str
     type: str | None
     quantity: int
-    is_backorder: bool
+    is_backorder: bool  # an order request: not in stock, the customer asked us to order it
+    reply_via: str
+    reply_to: str
     customer_note: str | None
     channel: str
     created_at: datetime
@@ -92,6 +103,7 @@ class QuoteAdminOut(BaseModel):
             status=q.status,
             customer_id=q.customer_id,
             customer_company=row.customer_company,
+            customer_email=row.customer_email,
             option_id=q.option_id,
             supplier_id=q.supplier_id,
             bearing_number=q.snapshot_bearing_number,
@@ -100,6 +112,8 @@ class QuoteAdminOut(BaseModel):
             type=q.snapshot_type,
             quantity=q.quantity,
             is_backorder=q.is_backorder,
+            reply_via=q.reply_via,
+            reply_to=q.reply_to,
             customer_note=q.customer_note,
             channel=q.channel,
             created_at=q.created_at,

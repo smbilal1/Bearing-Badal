@@ -80,6 +80,8 @@ async def test_quote_statements_compile() -> None:
             customer_id=uuid.uuid4(),
             supplier_id=uuid.uuid4(),
             channel="app",
+            reply_via="whatsapp",
+            is_backorder=True,
             created_from=NOW,
             created_to=NOW + timedelta(days=1),
             q="62_05%",
@@ -92,6 +94,8 @@ async def test_quote_statements_compile() -> None:
     assert "nextval('quote_reference_seq')" in sql
     assert "FOR UPDATE" in sql
     assert "customers.company_name ILIKE" in sql
+    assert "quote_requests.reply_via = " in sql
+    assert "quote_requests.is_backorder IS true" in sql
     assert "ORDER BY quote_requests.created_at DESC, quote_requests.id DESC" in sql
 
 

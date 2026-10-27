@@ -3,13 +3,21 @@ router now and the WhatsApp bot in B5 call the same create_quote().
 
 create_quote() does everything in ONE transaction (DATABASE.md §6): server-side availability
 re-check (counted against the anti-probing budget), the quote with its catalog snapshot, the
-first status-history row, and both notification emails in the outbox. Emails are sent later by
-the worker, so a provider outage never loses or delays a quote (NFR-B6).
+first status-history row, and the notification email to the business inbox in the outbox.
+Emails are sent later by the worker, so a provider outage never loses or delays a quote
+(NFR-B6).
+
+The flow (changed 2026-10-25):
+- In stock: a quote request. The customer chose how we reply (email or WhatsApp).
+- Not in stock: refused with 409 `order_consent_required` unless the customer agreed that we
+  order it for them (order_consent); then it is an order request (is_backorder = true).
+- Only the business inbox is emailed; suppliers are no longer emailed.
 """
 
 import re
 import uuid
 from dataclasses import dataclass
+from typing import Literal
 
 from uuid_utils.compat import uuid7
 
@@ -21,21 +29,17 @@ from app.modules.availability.service import AvailabilityService, Channel
 from app.modules.catalog.repository import OrderableOption
 from app.modules.customers.models import Customer
 from app.modules.customers.repository import CustomerRepository
-from app.modules.notifications.emails import (
-    QuoteEmailContext,
-    quote_internal_email,
-    quote_supplier_email,
-)
-from app.modules.notifications.models import (
-    KIND_QUOTE_INTERNAL,
-    KIND_QUOTE_SUPPLIER,
-    OutboxMessage,
-)
+from app.modules.notifications.emails import QuoteEmailContext, quote_internal_email
+from app.modules.notifications.models import KIND_QUOTE_INTERNAL, OutboxMessage
 from app.modules.notifications.repository import OutboxRepository
-from app.modules.quotes.models import QUOTE_STATUSES, QuoteRequest, QuoteStatusHistory
+from app.modules.quotes.models import (
+    QUOTE_STATUSES,
+    REPLY_CHANNELS,
+    QuoteRequest,
+    QuoteStatusHistory,
+)
 from app.modules.quotes.repository import QuoteRepository
 from app.modules.quotes.status import format_reference
-from app.modules.suppliers.repository import SupplierEmailRepository
 
 log = get_logger(__name__)
 
@@ -44,8 +48,17 @@ MAX_NOTE_LENGTH = 500
 # Client-chosen key (a UUID is ideal): printable ASCII, no spaces.
 _IDEMPOTENCY_KEY = re.compile(r"^[\x21-\x7e]{1,100}$")
 
+type ReplyVia = Literal["email", "whatsapp"]
+
 NO_INBOX = "No business inbox is configured (BUSINESS_INBOX_EMAIL)."
-NO_SUPPLIER_EMAIL = "The supplier has no active email address. Add one, then resend."
+ORDER_CONSENT_REQUIRED = (
+    "This quantity is not available right now, but we can order it for you. "
+    "Send the request again with order_consent set to true if you want us to order it."
+)
+PHONE_REQUIRED = (
+    "We have no phone number for your account, so we cannot reply on WhatsApp. "
+    "Choose email, or ask us to add your phone number."
+)
 
 
 @dataclass(frozen=True)
@@ -68,7 +81,6 @@ class QuoteService:
         quotes: QuoteRepository,
         availability: AvailabilityService,
         customers: CustomerRepository,
-        supplier_emails: SupplierEmailRepository,
         outbox: OutboxRepository,
         notifications: QuoteNotificationConfig,
         clock: Clock = utcnow,
@@ -77,7 +89,6 @@ class QuoteService:
         self.quotes = quotes
         self.availability = availability
         self.customers = customers
-        self.supplier_emails = supplier_emails
         self.outbox = outbox
         self.notifications = notifications
         self.clock = clock
@@ -90,26 +101,39 @@ class QuoteService:
         quantity: int,
         idempotency_key: str,
         channel: Channel,
+        reply_via: ReplyVia,
+        order_consent: bool = False,
         note: str | None = None,
     ) -> CreatedQuote:
         """Creates the quote, or returns the existing one if this key was used before.
 
-        Not available is not an error (Q2): the quote is created with is_backorder = true.
-        Reusing a key for a different option or quantity is a 409.
+        Not available: 409 `order_consent_required` unless order_consent is true; then the
+        quote is an order request (is_backorder = true). order_consent is ignored when the
+        quantity is available. Reusing a key for a different request is a 409.
         """
         key = _check_idempotency_key(idempotency_key)
         quantity = self.availability.validate_quantity(quantity)
+        if reply_via not in REPLY_CHANNELS:
+            raise InvalidInputError(
+                "reply_via must be email or whatsapp.", code="invalid_reply_via"
+            )
         note = _clean_note(note)
 
         # Look the key up first: a retry must not use up the check budget or record a check.
         existing = await self.quotes.get_by_idempotency_key(customer_id, key)
         if existing is not None:
-            return CreatedQuote(_same_request(existing, option_id, quantity), created=False)
+            return CreatedQuote(
+                _same_request(existing, option_id, quantity, reply_via), created=False
+            )
 
         option = await self.availability.get_orderable_option(option_id)
         customer = await self.customers.get(customer_id)
         if customer is None:
             raise NotFoundError("Customer not found.")
+        reply_to = customer.phone_e164 if reply_via == "whatsapp" else customer.email
+        if not reply_to:
+            raise InvalidInputError(PHONE_REQUIRED, code="phone_required")
+
         available = await self.availability.evaluate(
             customer_id=customer_id,
             option_id=option.option_id,
@@ -117,6 +141,11 @@ class QuoteService:
             channel=channel,
             source="quote",
         )
+        if not available and not order_consent:
+            # Keep the counted, recorded check: rolling it back would let anyone probe stock
+            # through this endpoint without using up the budget (BR-1, FR-AV-4).
+            await self.uow.commit()
+            raise ConflictError(ORDER_CONSENT_REQUIRED, code="order_consent_required")
 
         now = self.clock()
         quote = QuoteRequest(
@@ -129,6 +158,8 @@ class QuoteService:
             channel=channel,
             status="requested",
             is_backorder=not available,
+            reply_via=reply_via,
+            reply_to=reply_to,
             customer_note=note,
             idempotency_key=key,
             snapshot_bearing_number=option.bearing_number,
@@ -147,7 +178,9 @@ class QuoteService:
             winner = await self.quotes.get_by_idempotency_key(customer_id, key)
             if winner is None:  # pragma: no cover - the unique violation proves it exists
                 raise ConflictError("Please retry the request.", code="idempotency_conflict")
-            return CreatedQuote(_same_request(winner, option_id, quantity), created=False)
+            return CreatedQuote(
+                _same_request(winner, option_id, quantity, reply_via), created=False
+            )
 
         await self.outbox.add_all(await self._emails(quote, option, customer))
         await self.uow.commit()
@@ -157,6 +190,7 @@ class QuoteService:
             reference=quote.reference,
             channel=channel,
             backorder=quote.is_backorder,
+            reply_via=reply_via,
         )
         return CreatedQuote(quote, created=True)
 
@@ -187,8 +221,8 @@ class QuoteService:
     async def _emails(
         self, quote: QuoteRequest, option: OrderableOption, customer: Customer
     ) -> list[OutboxMessage]:
-        """The internal and the supplier email (BR-3). A row without recipients is stored as
-        failed with the reason, so admins see it, rather than blocking the quote."""
+        """The email to the business inbox (BR-3). Without an inbox the row is stored as failed
+        with the reason, so admins see it, rather than blocking the quote."""
         ctx = QuoteEmailContext(
             reference=quote.reference,
             created_at=quote.created_at,
@@ -199,28 +233,17 @@ class QuoteService:
             type=option.type,
             supplier=option.supplier_name,
             customer_company=customer.company_name,
+            customer_email=customer.email,
             customer_contact=customer.contact_name,
+            customer_phone=customer.phone_e164,
             is_backorder=quote.is_backorder,
             customer_note=quote.customer_note,
+            reply_via=quote.reply_via,
+            reply_to=quote.reply_to,
         )
-        timezone = self.notifications.timezone
         inbox = self.notifications.business_inbox
-        internal = quote_internal_email(ctx, to=inbox, timezone=timezone)
-
-        emails = await self.supplier_emails.list_for_supplier(quote.supplier_id)
-        active = [e for e in emails if e.is_active]
-        to = [e.email for e in active if e.kind == "to"]
-        cc = [e.email for e in active if e.kind == "cc"]
-        if not to:  # only Cc addresses: send to them directly
-            to, cc = cc, []
-        supplier = quote_supplier_email(ctx, to=to, cc=cc, timezone=timezone)
-
-        return [
-            self._outbox_row(quote, KIND_QUOTE_INTERNAL, internal, None if inbox else NO_INBOX),
-            self._outbox_row(
-                quote, KIND_QUOTE_SUPPLIER, supplier, None if to else NO_SUPPLIER_EMAIL
-            ),
-        ]
+        internal = quote_internal_email(ctx, to=inbox, timezone=self.notifications.timezone)
+        return [self._outbox_row(quote, KIND_QUOTE_INTERNAL, internal, None if inbox else NO_INBOX)]
 
     def _outbox_row(
         self, quote: QuoteRequest, kind: str, payload: dict[str, object], error: str | None
@@ -259,8 +282,10 @@ def _clean_note(note: str | None) -> str | None:
     return text or None
 
 
-def _same_request(quote: QuoteRequest, option_id: uuid.UUID, quantity: int) -> QuoteRequest:
-    if quote.option_id != option_id or quote.quantity != quantity:
+def _same_request(
+    quote: QuoteRequest, option_id: uuid.UUID, quantity: int, reply_via: str
+) -> QuoteRequest:
+    if quote.option_id != option_id or quote.quantity != quantity or quote.reply_via != reply_via:
         raise ConflictError(
             "This Idempotency-Key was already used for a different request.",
             code="idempotency_key_reused",

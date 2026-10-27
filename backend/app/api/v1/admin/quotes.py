@@ -31,11 +31,19 @@ async def list_quotes(
     status: QuoteStatus | None = None,
     customer_id: uuid.UUID | None = None,
     supplier_id: uuid.UUID | None = None,
-    channel: Literal["app", "whatsapp"] | None = None,
+    channel: Literal["app", "whatsapp"] | None = Query(
+        default=None, description="Where the request came from"
+    ),
+    reply_via: Literal["email", "whatsapp"] | None = Query(
+        default=None, description="How the customer wants our reply"
+    ),
+    is_backorder: bool | None = Query(
+        default=None, description="true: order requests (not in stock); false: quote requests"
+    ),
     created_from: datetime | None = Query(default=None, description="Inclusive, ISO 8601"),
     created_to: datetime | None = Query(default=None, description="Exclusive, ISO 8601"),
     q: str | None = Query(
-        default=None, max_length=100, description="Reference, bearing number or company"
+        default=None, max_length=100, description="Reference, bearing number, company or email"
     ),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=MAX_PAGE_SIZE),
@@ -49,6 +57,8 @@ async def list_quotes(
             customer_id=customer_id,
             supplier_id=supplier_id,
             channel=channel,
+            reply_via=reply_via,
+            is_backorder=is_backorder,
             created_from=created_from,
             created_to=created_to,
             q=q,
@@ -90,5 +100,5 @@ async def quote_emails(
     _: AdminPrincipal = Depends(get_current_admin),
     service: QuoteAdminService = Depends(get_quote_admin_service),
 ) -> list[QuoteEmailAdminOut]:
-    """Delivery status of the internal and supplier emails (FR-ADM-7). Resend comes in B6."""
+    """Delivery status of the quote's emails (FR-ADM-7). Resend comes in B6."""
     return [QuoteEmailAdminOut.from_model(m) for m in await service.emails(quote_id)]

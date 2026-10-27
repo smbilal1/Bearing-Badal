@@ -6,13 +6,15 @@ stock-like field name. Admin schemas live in admin_schemas.py.
 
 import uuid
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.modules.catalog.models import Bearing
 from app.modules.catalog.repository import OptionRow
 
 
 class BrandCustomerOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     name: str
 

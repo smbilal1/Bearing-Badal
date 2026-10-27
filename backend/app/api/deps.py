@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.core.exceptions import AccessDeniedError, UnauthenticatedError
 from app.modules.app_config.service import AppConfigService
 from app.modules.auth.service import AdminPrincipal, AuthService, CustomerPrincipal
+from app.modules.auth.signup import SignupService
 from app.modules.availability.service import AvailabilityService
 from app.modules.catalog.admin_service import CatalogAdminService
 from app.modules.catalog.import_service import CatalogImportService
@@ -52,6 +53,12 @@ def get_auth_service(
     session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_app_settings)
 ) -> AuthService:
     return container.build_auth_service(session, settings)
+
+
+def get_signup_service(
+    session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_app_settings)
+) -> SignupService:
+    return container.build_signup_service(session, settings)
 
 
 def get_customer_service(session: AsyncSession = Depends(get_session)) -> CustomerService:

@@ -125,3 +125,16 @@ async def test_admin_statements_compile(session: RecordingSession) -> None:
     assert "pg_advisory_xact_lock" in sql
     assert "CAST(brands.name AS TEXT) ILIKE" in sql
     assert "CAST(suppliers.name AS TEXT) ILIKE" in sql
+
+
+async def test_brand_filter_list_shape(session: RecordingSession) -> None:
+    """Active brands with an orderable option; the EXISTS is correlated to the outer brand."""
+    await CatalogRepository(as_session(session)).list_brands_with_options()
+    [sql] = session.sql
+    outer, _, subquery = sql.partition("EXISTS")
+    assert "FROM brands" in outer and "brands.is_active IS true" in outer
+    assert "bearing_options.brand_id = brands.id" in subquery
+    assert "FROM bearing_options" in subquery and "brands," not in subquery
+    assert "FROM brands" not in subquery
+    assert "option_stock" not in sql  # BR-1
+    assert sql.rstrip().endswith("ORDER BY brands.name")

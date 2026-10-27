@@ -1,4 +1,4 @@
-"""Operator commands. There is no public sign-up, so the first admin is created here.
+"""Operator commands. Admins cannot sign up, so the first admin is created here.
 
     python -m app.cli create-admin --email owner@example.com --name "Owner Name"
     python -m app.cli create-admin --email staff@example.com --name "Staff" --role staff
