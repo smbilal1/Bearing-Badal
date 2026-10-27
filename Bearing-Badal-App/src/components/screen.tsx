@@ -9,8 +9,6 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { theme } from "@/theme/tokens";
-import { demoEnabled } from "@/features/demo/provider";
-import { Typography } from "./typography";
 
 export function Screen({ children }: PropsWithChildren) {
   return (
@@ -22,15 +20,9 @@ export function Screen({ children }: PropsWithChildren) {
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
           <View style={styles.column}>
-            {demoEnabled && (
-              <View style={styles.demo}>
-                <Typography variant="caption" style={styles.demoText}>
-                  DEMO PREVIEW · Sample data · No emails sent
-                </Typography>
-              </View>
-            )}
             {children}
           </View>
         </ScrollView>
@@ -47,16 +39,5 @@ const styles = StyleSheet.create({
     maxWidth: 640,
     alignSelf: "center",
     gap: theme.spacing.lg,
-  },
-  demo: {
-    backgroundColor: theme.colors.accentSoft,
-    padding: 10,
-    borderRadius: 8,
-  },
-  demoText: {
-    color: theme.colors.accent,
-    fontSize: 12,
-    fontWeight: "600",
-    textAlign: "center",
   },
 });

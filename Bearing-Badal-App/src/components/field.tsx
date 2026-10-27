@@ -32,6 +32,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     padding: 14,
     fontSize: 16,
+    fontFamily: theme.fonts.regular,
     color: theme.colors.ink,
     backgroundColor: theme.colors.surface,
     borderWidth: 1,

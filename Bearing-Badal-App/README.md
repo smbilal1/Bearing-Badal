@@ -16,8 +16,12 @@ brand/supplier filters, option selection, quantity validation, simulated availab
 demo quote confirmation, request history/status filters and Account/sign-out. All records
 are synthetic and clearly labelled. No backend requests, real password changes or emails occur.
 
-Next: generated OpenAPI types and real login/activation/session handling against the local
-backend. See [screen map](../docs/MOBILE_EXPERIENCE.md) and
+Live identity is now wired to customer auth routes with generated OpenAPI types, OS secure
+token storage, serialized refresh rotation, profile display and minimum-version checking.
+The local backend was not reachable during this integration pass, so verify it against a
+running non-production API before connecting catalog and quote features. Regenerate the
+customer types with `npm.cmd run api:types`. See [screen map](../docs/MOBILE_EXPERIENCE.md),
+[V1 plan](../docs/APP_V1_PLAN.md), and
 [delivery plan](../docs/MOBILE_PLAN.md).
 
 ## Preview without the backend
@@ -28,9 +32,11 @@ From this directory with the toolchain below active:
 npm.cmd run preview
 ```
 
-Open **http://localhost:8081** and select **Explore demo**, or sign in with
-`demo.customer` / `demo-password`. The password-setup screen accepts `demo.customer`,
-code `DEMO-SETUP` and matching passwords of 10–128 characters; no password is saved.
+Open **http://localhost:8081** and sign in with `demo.customer` / `demo-password`.
+The login landing screen uses rich white, royal blue and silver, with the toothed silver bearing
+behind a rounded silver login panel, username/password fields and one sign-in action. Password
+visibility is available in the field.
+The setup screen remains a separate prototype route; it is not linked from this login design.
 
 Try bearing **6205**: SKF simulates available, NSK simulates unavailable. Enter a positive
 whole-number quantity, check availability, then request a demo quote. Changing the option
@@ -79,11 +85,11 @@ Set `EXPO_PUBLIC_API_URL` in `.env.local` to the backend origin, **without `/api
 Restart Metro after changing it. These settings prepare the next authentication milestone;
 the current app does not make backend requests.
 
-| Device | Example API origin |
-|---|---|
-| Android Studio emulator on the backend computer | `http://10.0.2.2:8000` |
-| Physical Android or iPhone on the same network | `http://<computer-LAN-IP>:8000` |
-| iOS simulator on a Mac that also runs the backend | `http://127.0.0.1:8000` |
+| Device                                            | Example API origin              |
+| ------------------------------------------------- | ------------------------------- |
+| Android Studio emulator on the backend computer   | `http://10.0.2.2:8000`          |
+| Physical Android or iPhone on the same network    | `http://<computer-LAN-IP>:8000` |
+| iOS simulator on a Mac that also runs the backend | `http://127.0.0.1:8000`         |
 
 A phone's `localhost` refers to the phone. For physical devices, the backend must listen on
 `0.0.0.0:8000`, both devices must share a reachable network and Windows Firewall must allow
@@ -159,6 +165,11 @@ With the preview server running, `npm.cmd run test:preview` exercises the demo j
 asserts that no backend API requests or browser errors occur. It uses installed Chrome/Edge
 or Playwright's browser; set `PREVIEW_BROWSER_PATH` if needed. Screenshots go to ignored
 `.preview/`. Playwright is a development dependency and is not bundled into the app.
+
+Login artwork: [silver bearing](assets/bearing-silver.png), generated with the built-in
+imagegen tool using the supplied shape reference. The [asset note](assets/bearing-silver.md)
+records the prompt and size. The image supplies the metal depth; the screen adds no glow,
+decorative rings or rendering library.
 
 ## Dependency review
 

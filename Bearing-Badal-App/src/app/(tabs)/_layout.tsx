@@ -1,28 +1,24 @@
 import { Tabs } from "expo-router";
-import { StyleSheet, View, type ColorValue } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { theme } from "@/theme/tokens";
+import { Icon } from "@/components/icon";
 
-// Small geometric marks keep the foundation independent of icon-font packages.
 function TabMark({
-  color,
   kind,
+  focused,
 }: {
-  color: ColorValue;
   kind: "search" | "requests" | "account";
+  focused: boolean;
 }) {
   return (
     <View
       accessible={false}
-      style={[
-        styles.mark,
-        { borderColor: color },
-        kind === "search" && styles.round,
-        kind === "requests" && styles.document,
-        kind === "account" && styles.person,
-      ]}
-    />
+      style={[styles.iconArea, focused && styles.activeIcon]}
+    >
+      <Icon name={kind} size={22} color={focused ? theme.colors.primary : theme.colors.muted} />
+    </View>
   );
 }
 
@@ -35,13 +31,13 @@ export default function TabLayout() {
         tabBarActiveTintColor: theme.colors.primary,
         tabBarInactiveTintColor: theme.colors.muted,
         tabBarStyle: {
-          height: 64 + insets.bottom,
-          paddingTop: 6,
-          paddingBottom: insets.bottom + 6,
+          height: 76 + insets.bottom,
+          paddingTop: 9,
+          paddingBottom: insets.bottom + 9,
           backgroundColor: theme.colors.surface,
           borderTopColor: theme.colors.border,
         },
-        tabBarLabelStyle: { fontSize: 12, fontWeight: "600" },
+        tabBarLabelStyle: { fontSize: 11, fontFamily: theme.fonts.semibold, marginTop: 4 },
         sceneStyle: { backgroundColor: theme.colors.background },
       }}
     >
@@ -49,21 +45,21 @@ export default function TabLayout() {
         name="index"
         options={{
           title: "Search",
-          tabBarIcon: ({ color }) => <TabMark color={color} kind="search" />,
+          tabBarIcon: ({ focused }) => <TabMark kind="search" focused={focused} />,
         }}
       />
       <Tabs.Screen
         name="requests"
         options={{
           title: "My Requests",
-          tabBarIcon: ({ color }) => <TabMark color={color} kind="requests" />,
+          tabBarIcon: ({ focused }) => <TabMark kind="requests" focused={focused} />,
         }}
       />
       <Tabs.Screen
         name="account"
         options={{
           title: "Account",
-          tabBarIcon: ({ color }) => <TabMark color={color} kind="account" />,
+          tabBarIcon: ({ focused }) => <TabMark kind="account" focused={focused} />,
         }}
       />
     </Tabs>
@@ -71,8 +67,6 @@ export default function TabLayout() {
 }
 
 const styles = StyleSheet.create({
-  mark: { width: 20, height: 20, borderWidth: 2, borderRadius: 4 },
-  round: { borderRadius: 10 },
-  document: { width: 16, borderRadius: 2 },
-  person: { borderRadius: 10, width: 18, height: 18 },
+  iconArea: { width: 48, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 12 },
+  activeIcon: { backgroundColor: theme.colors.primarySoft },
 });

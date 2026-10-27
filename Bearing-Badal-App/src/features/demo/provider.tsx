@@ -64,7 +64,6 @@ export function DemoProvider({ children }: PropsWithChildren) {
             bearing: bearing.number,
             option,
             quantity,
-            status: "Requested",
             createdAt: new Date().toISOString(),
           };
           intents.current.set(key, quote);

@@ -2,7 +2,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { Button } from "@/components/button";
 import { Card } from "@/components/card";
 import { Screen } from "@/components/screen";
-import { Status } from "@/components/status";
+import { goBack } from "@/navigation/back";
 import { Typography } from "@/components/typography";
 import { useDemo } from "@/features/demo/provider";
 export default function RequestScreen() {
@@ -17,31 +17,31 @@ export default function RequestScreen() {
       <Screen>
         <Typography variant="title">Request not found</Typography>
         <Typography variant="caption">
-          Demo requests reset when you reload or sign out.
+          Return to your requests to choose another reference.
         </Typography>
         <Button
           title="My Requests"
-          onPress={() => router.replace("/requests")}
+          onPress={() => router.dismissTo("/requests")}
         />
       </Screen>
     );
   return (
     <Screen>
+      {created !== "true" && <Button title="Back to requests" secondary icon="arrow-left" onPress={() => goBack("/requests")} />}
       <Typography variant="eyebrow">
-        {created === "true" ? "DEMO REQUEST CREATED" : "REQUEST DETAILS"}
+        {created === "true" ? "REQUEST CREATED" : "REQUEST DETAILS"}
       </Typography>
       <Typography variant="title">
         {created === "true" ? "Your request is ready." : quote.reference}
       </Typography>
       {created === "true" && (
         <Typography variant="caption">
-          This sample request was added to your demo history. No email was sent.
+          You can find this reference in My Requests.
         </Typography>
       )}
       <Card>
         <Typography variant="eyebrow">REFERENCE</Typography>
         <Typography variant="heading">{quote.reference}</Typography>
-        <Status value={quote.status} />
         <Typography variant="heading">
           {quote.bearing} · {quote.option.brand}
         </Typography>
@@ -60,8 +60,7 @@ export default function RequestScreen() {
       <Card>
         <Typography variant="heading">What happens next?</Typography>
         <Typography variant="caption">
-          In the live app, the business and supplier receive your request. The
-          business updates its status as your quote progresses.
+          Keep this reference for any enquiries about your requirement.
         </Typography>
         <Typography variant="caption">
           Pricing and the final sale are handled directly with the business.
@@ -69,12 +68,12 @@ export default function RequestScreen() {
       </Card>
       <Button
         title="View My Requests"
-        onPress={() => router.replace("/requests")}
+        onPress={() => router.dismissTo("/requests")}
       />
       <Button
         title="Find another bearing"
         secondary
-        onPress={() => router.replace("/")}
+        onPress={() => router.dismissTo("/")}
       />
     </Screen>
   );

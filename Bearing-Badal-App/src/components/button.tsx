@@ -1,17 +1,20 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text } from "react-native";
 import { theme } from "@/theme/tokens";
+import { Icon, type IconName } from "./icon";
 export function Button({
   title,
   onPress,
   disabled = false,
   busy = false,
   secondary = false,
+  icon,
 }: {
   title: string;
   onPress: () => void;
   disabled?: boolean;
   busy?: boolean;
   secondary?: boolean;
+  icon?: IconName;
 }) {
   return (
     <Pressable
@@ -33,6 +36,7 @@ export function Button({
       <Text style={[styles.label, secondary && styles.secondaryLabel]}>
         {title}
       </Text>
+      {icon && <Icon name={icon} size={19} color={secondary ? theme.colors.primary : "#fff"} />}
     </Pressable>
   );
 }
@@ -40,7 +44,7 @@ const styles = StyleSheet.create({
   button: {
     minHeight: 52,
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 17,
     backgroundColor: theme.colors.primary,
     flexDirection: "row",
     alignItems: "center",
@@ -53,7 +57,7 @@ const styles = StyleSheet.create({
   label: {
     color: "#fff",
     fontSize: 16,
-    fontWeight: "600",
+    fontFamily: theme.fonts.semibold,
     textAlign: "center",
   },
   secondaryLabel: { color: theme.colors.primary },

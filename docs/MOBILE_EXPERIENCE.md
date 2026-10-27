@@ -23,18 +23,19 @@ Start -> minimum-version check -> restore/validate saved session
 ```
 
 No public registration, supplier portal, checkout, payment or customer stock-count screen.
-The current shell implements only introductory tab screens; auth guards arrive with identity.
+The development demo implements the full sample journey. Live auth, data loading and server-backed
+guards remain integration work.
 
 | Screen | Purpose | Essential states | API readiness |
 |---|---|---|---|
 | Login | Username/password; link to set password | Submitting, invalid credentials, throttled, offline | Existing |
 | Set password | Username/setup code/new password | Validation, invalid/expired code, disabled account | Existing |
-| Search | Bearing number/brand/supplier and filters | Loading, empty, results, pagination, error | Customer routes pending |
-| Bearing detail | Active options grouped by number | Loading, missing/discontinued option, error | Pending |
-| Quantity check | Positive whole quantity and explicit Yes/No | Checking, available, unavailable, rate limit, offline | Pending |
-| Quote confirmation | Persisted reference and next action | Submitting, confirmed, uncertain network outcome | Pending |
-| My Requests | Personal history with statuses | Loading, empty, paginated history, refresh/error | Pending |
-| Request detail | Snapshot of option, requested quantity, dates/status | Loading, inaccessible/missing request, error | Pending |
+| Search | Bearing number/brand/supplier and filters | Loading, empty, results, pagination, error | B4 search route exists; filter-choice route absent |
+| Bearing detail | Active options grouped by number | Loading, missing/discontinued option, error | B4 detail route exists |
+| Quantity check | Positive whole quantity and explicit Yes/No | Checking, available, unavailable, rate limit, offline | B4 route exists; 10 per option/day and 200 total/day |
+| Quote confirmation | Persisted reference and next action | Submitting, confirmed, uncertain network outcome | B4 create route exists; requires Idempotency-Key |
+| My Requests | Personal history with statuses | Loading, empty, paginated history, refresh/error | B4 list route exists |
+| Request detail | Snapshot of option, requested quantity, dates/status | Loading, inaccessible/missing request, error | B4 detail route exists; owner scoped |
 | Account | Own company/contact details, logout, support | Loading, offline, logout | Profile/logout existing |
 | Update required | Explain required store update | Required version, store action, retry | Minimum-version endpoint existing |
 
@@ -50,19 +51,20 @@ The current shell implements only introductory tab screens; auth guards arrive w
   persistence, not after a button press or a locally queued request. No automatic offline submission.
 - Pricing and sale completion happen outside the app. Status is informational, controlled by
   the backend. History is restricted to the authenticated customer.
-- Backorders follow the final server policy. Direct contact is the working access-request default;
+- Unavailable quantities may still be quoted as backorders (`is_backorder: true`) per the current
+  backend; explain the longer lead time before submission. Direct contact is the access-request default;
   support contact information still needs the business's actual details.
 
 ## Initial visual direction
 
-The development-only preview now implements these screens with labelled synthetic data.
-Run `npm run preview` in `Bearing-Badal-App` and choose Explore demo. Availability outcomes
+The development-only preview implements these screens with labelled synthetic data.
+Run `npm run preview` in `Bearing-Badal-App` and sign in with `demo.customer` / `demo-password`. Availability outcomes
 are fixed fixtures; quotes exist only in memory and no emails are sent. Review the journey
-now, then replace fixtures with the agreed customer API contracts once the backend runs.
+now, then replace fixtures with generated types from the current customer API contract.
 Live auth/session restore, network/error states, pagination and native-device checks remain
 integration work. Production confirmation must still wait for server persistence.
 
-Use system fonts, a light neutral background, white cards, deep teal primary color, generous
+Use system fonts, a light neutral background, white cards, royal blue primary color, generous
 spacing and clearly labelled tabs. Keep screen layouts responsive for phones/tablets and
 accessible at large text sizes. Shared primitives are `Screen`, `Typography` and `Card`;
 forms/buttons/loading/error components follow with the features that need them.

@@ -1,7 +1,7 @@
 # Mobile delivery plan
 
-Date: 11 October 2026
-Status: Foundation and development-only screen demo ready in `Bearing-Badal-App/`; live identity is the next integration milestone
+Date: 13 October 2026
+Status: Demo ready; live identity/session code is wired and awaiting validation against a running non-production backend
 Stack: [ADR 0001](adr/0001-mobile-expo-stack.md)
 
 Foundation checks: strict TypeScript, lint, SDK dependency validation, 21/21 Expo Doctor checks
@@ -19,26 +19,28 @@ quote persistence or notification milestones. Demo models are UI fixtures, not A
 
 The backend implements the documented async modular monolith: HTTP routers call services,
 repositories contain SQL, and the database is Neon/Postgres through SQLAlchemy/asyncpg.
-The checked-in backend plan reports B1/B2 done and B3 built, with Neon integration validation
-and a real catalog sample still pending. This review did not run backend tests or verify CI.
+The current backend plan reports B1/B2 done and B3/B4 built. B2-B4 database integration tests
+still need a separate Neon test branch; B3's number normalizer needs a real catalog sample;
+email uses the fake provider until the provider is selected. The backend was not listening
+during mobile auth work, so live requests and backend tests were not run in that pass.
 
 | Capability | Code state | Mobile consequence |
 |---|---|---|
 | Customer login, set-password, refresh, logout | Implemented | Build against the real existing schemas |
 | `/customer/me`, public `/customer/app-config` | Implemented | Profile/session restore and minimum-version handling can start |
 | Admin catalog, brands, suppliers, stock, import preview/apply/revert | Implemented | Useful for loading catalog data; never use admin routes from customer mobile |
-| Stock-safe catalog schemas and search repository | Implemented | Useful groundwork, but customer HTTP routes/service are still absent |
-| Customer catalog search and detail endpoints | Planned B4 | Settle pagination/filter/sort contract before integrating screens |
-| Availability checks and anti-probing limits | Planned B4 | Explicit quantity action; no auto-refetch or automatic retry |
-| Quotes, history, status, quote idempotency | Planned B4 | Required before completing the customer journey |
-| Outbox email delivery | Worker currently does housekeeping only | Successful quote persistence must not imply email has arrived |
+| Stock-safe customer schemas, search/detail | Implemented in B4 | Integrate offset/limit APIs; no stock or supplier contacts are returned |
+| Availability checks and anti-probing limits | Implemented in B4 | Explicit action; handle 429 and do not auto-retry or refetch |
+| Quotes, history, status, idempotency | Implemented in B4 | Integrate customer routes; handle backorders and idempotent replay |
+| Quote email outbox | Implemented with fake sender | Quote persistence is real; fake sender does not deliver email |
 | WhatsApp | Module/integration placeholders | Separate backend phase; no bot SDK in the app |
 
 The source files are one directory above the repository, inside `Bearings Project`:
 `Bearings_Platform_Product_Overview.docx` and `Bearings Project PRD.docx`. Both were read.
-The overview's Q2/Q3 remain product choices. Working defaults from REQUIREMENTS/BACKEND_PLAN
-are backorder quotes and direct contact for access; authentication is already implemented
-as username + one-time setup code + a customer-chosen password.
+The overview's Q2/Q3 remain product questions; the implemented backend currently resolves
+these as quote anyway with `is_backorder: true`, and direct contact for access. Authentication
+is username + one-time setup code + customer-chosen password. The app must reflect the
+implemented backorder behavior unless the product owner changes that backend decision.
 
 The PRD's proposed JWT/NestJS/Redis stack differs from the repository's later implemented
 decisions. Use the repository contracts. Additional PRD requests such as variant-letter search,
@@ -47,40 +49,42 @@ the current API. Keep them visible as scope gaps; do not invent mobile-only impl
 The real workbook is needed to settle whether a family number and suffix denote one bearing
 or distinct bearings; keep client search formatting out of domain normalization.
 
-## M1: Foundation and live identity
+## M1: Live identity and API client
 
-1. Recheck selected patch versions and create `Bearing-Badal-App/` on the SDK 57 family. Use strict
-   TypeScript, npm lockfile, Router, design tokens and independent path-filtered CI.
-2. Configure development/staging/production identities, public API URLs, safe areas and
-   development builds. Align local/CI/EAS Node and build images; configure scene support when
-   using Xcode 27. Identify an Android device and physical iPhone for validation.
-3. Export the actual backend OpenAPI schema, generate types and implement the request/session
-   layer with SecureStore, serialized rotation, cancellation and normalized errors.
-4. Implement login, activate/reset password, session restoration, account/profile, logout
+1. Export the current backend OpenAPI schema from the non-production `/openapi.json` and
+   generate types; do not hand-copy API types or expose OpenAPI in production.
+2. Implement the request/session layer with SecureStore, serialized refresh rotation,
+   cancellation and normalized errors. The selected TanStack Query and form libraries are
+   not yet installed in the current app package; add only what this milestone uses.
+3. Connect login, set-password/reset, session restoration, account/profile, logout
    and minimum-version screen against the live B2 endpoints. No public sign-up screen.
+4. Keep the demo explicitly development-only and separate from live session state; avoid
+   allowing demo mode into staging/production.
 5. Test concurrent 401s, stale-token responses, rotated-token persistence failure, definitive
-   revocation vs offline errors and cache isolation on account changes. Validate real-device
-   startup, text scaling, keyboard and edge-to-edge layout.
+   revocation vs offline errors and cache isolation on account changes. Validate device startup,
+   text scaling, keyboard and edge-to-edge layout.
 
 Development prerequisites: a portable Node 24.21.0/npm 11.19.0 toolchain was installed for the app,
 without replacing system Node. See the app README to activate it. Signed EAS/iPhone builds need the owner's Expo and
 Apple developer accounts; store distribution also needs Google Play access. Account linkage,
 cloud builds and publication were not performed during this review.
 
-## M2: Customer API contract and search
+## M2: Customer catalog, availability and quotes
 
-The separate backend workflow must deliver the relevant B4 customer APIs and their OpenAPI contract.
-Track the following integration dependencies here; do not implement backend changes in this chat:
+The current branch has the B4 customer routes and schemas. Generate client types from its
+OpenAPI contract. Track these API/product constraints during integration:
 
 - Search/detail, filter choices, sorting, pagination and active-only visibility.
 - Explicit availability payload, quantity upper bound, 429 behavior and backorder policy.
 - Quote create/detail/history, status fields, snapshots and idempotent replay semantics.
 - Atomic quote/outbox persistence and private per-customer access.
 
-The backend plan mentions cursor pagination; the current repository search uses offset/limit.
-Choose and publish one customer API contract. The mobile client follows it, rather than
-assuming the plan is an implemented schema. Brand/supplier filter-choice endpoints also need
-an explicit customer contract; admin endpoints are not a substitute.
+The implementation uses offset/limit, not cursor pagination. Search accepts brand and supplier
+UUID filters, but there are no customer endpoints that list filter choices; do not call admin
+routes from the app. Build filter choices from returned catalog data for now, or request an
+explicit customer endpoint in the backend workflow if product review requires a complete list.
+Availability false is not a quote blocker: quote creation rechecks stock and can create a
+backorder with `is_backorder: true`. The UI must explain that outcome and longer lead time.
 
 Implement debounced cancellable search, paginated results, bearing detail and option selection.
 Keep original bearing text for display and send the user's search to the server. Add loading,

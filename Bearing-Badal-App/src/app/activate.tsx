@@ -1,26 +1,25 @@
 import { useState } from "react";
-import { router } from "expo-router";
 import { Button } from "@/components/button";
 import { Card } from "@/components/card";
 import { Field } from "@/components/field";
 import { Screen } from "@/components/screen";
 import { Typography } from "@/components/typography";
 import { demoEnabled, useDemo } from "@/features/demo/provider";
+import { ApiError } from "@/features/auth/api";
+import { useAuth } from "@/features/auth/provider";
+import { goBack } from "@/navigation/back";
 export default function ActivateScreen() {
   const { signIn } = useDemo();
+  const auth = useAuth();
   const [username, setUsername] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
-  function submit() {
-    if (
-      username.trim() !== "demo.customer" ||
-      code.trim().toUpperCase() !== "DEMO-SETUP"
-    ) {
-      setError("Use demo.customer and setup code DEMO-SETUP.");
-      return;
-    }
+  const [busy, setBusy] = useState(false);
+  async function submit() {
+    if (busy) return;
+    setError("");
     if (password.length < 10 || password.length > 128) {
       setError("Choose a password between 10 and 128 characters.");
       return;
@@ -29,16 +28,37 @@ export default function ActivateScreen() {
       setError("Your passwords do not match.");
       return;
     }
-    setPassword("");
-    setConfirmation("");
-    signIn();
+    setBusy(true);
+    try {
+      if (demoEnabled) {
+        if (
+          username.trim() !== "demo.customer" ||
+          code.trim().toUpperCase() !== "DEMO-SETUP"
+        ) {
+          throw new Error("Check your username and setup code, then try again.");
+        }
+        signIn();
+      } else {
+        await auth.activate(username, code, password);
+      }
+      setPassword("");
+      setConfirmation("");
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError || caught instanceof Error
+          ? caught.message
+          : "We could not set your password. Please try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
   return (
     <Screen>
       <Button
         title="Back to sign in"
         secondary
-        onPress={() => router.replace("/login")}
+        onPress={() => goBack("/login")}
       />
       <Typography variant="eyebrow">FIRST LOGIN / PASSWORD RESET</Typography>
       <Typography variant="title">Make it yours.</Typography>
@@ -76,17 +96,16 @@ export default function ActivateScreen() {
         />
         {!!error && <Typography accessibilityRole="alert">{error}</Typography>}
         <Button
-          title="Set password and enter demo"
+          title="Set password and sign in"
           onPress={submit}
-          disabled={!demoEnabled}
+          disabled={busy}
+          busy={busy}
         />
       </Card>
-      {demoEnabled && (
-        <Typography variant="caption">
-          Demo username: demo.customer · Code: DEMO-SETUP. This previews
-          activation only; no password is saved or sent.
-        </Typography>
-      )}
+      <Typography variant="caption">
+        Use the one-time setup code provided by the business. If you need a
+        new code, contact your administrator.
+      </Typography>
     </Screen>
   );
 }

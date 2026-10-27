@@ -21,20 +21,20 @@ export function Typography({
 }
 
 const styles = StyleSheet.create({
-  base: { color: theme.colors.ink },
+  base: { color: theme.colors.ink, fontFamily: theme.fonts.regular },
   title: {
     fontSize: 32,
     lineHeight: 40,
-    fontWeight: "700",
+    fontFamily: theme.fonts.bold,
     letterSpacing: -0.8,
   },
-  heading: { fontSize: 20, lineHeight: 28, fontWeight: "600" },
+  heading: { fontSize: 20, lineHeight: 28, fontFamily: theme.fonts.semibold },
   body: { fontSize: 16, lineHeight: 25 },
   caption: { fontSize: 14, lineHeight: 22, color: theme.colors.muted },
   eyebrow: {
     fontSize: 12,
     lineHeight: 18,
-    fontWeight: "700",
+    fontFamily: theme.fonts.bold,
     letterSpacing: 1.6,
     color: theme.colors.primary,
   },

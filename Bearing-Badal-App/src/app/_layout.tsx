@@ -1,16 +1,48 @@
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { useFonts } from "expo-font";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { DMSans_400Regular } from "@expo-google-fonts/dm-sans/400Regular";
+import { DMSans_500Medium } from "@expo-google-fonts/dm-sans/500Medium";
+import { DMSans_600SemiBold } from "@expo-google-fonts/dm-sans/600SemiBold";
+import { DMSans_700Bold } from "@expo-google-fonts/dm-sans/700Bold";
+import { DMSans_800ExtraBold } from "@expo-google-fonts/dm-sans/800ExtraBold";
+import { DynaPuff_600SemiBold } from "@expo-google-fonts/dynapuff/600SemiBold";
+import { DynaPuff_700Bold } from "@expo-google-fonts/dynapuff/700Bold";
 
 import { theme } from "@/theme/tokens";
 import { DemoProvider, useDemo, demoEnabled } from "@/features/demo/provider";
+import { AuthProvider, useAuth } from "@/features/auth/provider";
 
 function Navigation() {
-  const { signedIn } = useDemo();
+  const { signedIn: demoSignedIn } = useDemo();
+  const { ready, hasSession, updateRequired, minimumVersion } = useAuth();
+  if (!ready) {
+    return (
+      <View style={styles.loading}>
+        <ActivityIndicator color={theme.colors.primary} />
+      </View>
+    );
+  }
+  if (updateRequired) {
+    return (
+      <View style={styles.update}>
+        <Text style={styles.updateTitle}>Please update Bearing Badal</Text>
+        <Text style={styles.updateBody}>
+          Install version {minimumVersion} or newer to continue.
+        </Text>
+      </View>
+    );
+  }
+  const signedIn = hasSession || (demoEnabled && demoSignedIn);
   return (
     <Stack
       screenOptions={{
         headerShown: false,
+        animation: "slide_from_right",
+        gestureDirection: "horizontal",
+        gestureEnabled: true,
         contentStyle: { backgroundColor: theme.colors.background },
       }}
     >
@@ -18,7 +50,7 @@ function Navigation() {
         <Stack.Screen name="login" />
         <Stack.Screen name="activate" />
       </Stack.Protected>
-      <Stack.Protected guard={demoEnabled && signedIn}>
+      <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="bearing/[id]" />
         <Stack.Screen name="request/[id]" />
@@ -28,12 +60,55 @@ function Navigation() {
 }
 
 export default function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts({
+    DMSans_400Regular,
+    DMSans_500Medium,
+    DMSans_600SemiBold,
+    DMSans_700Bold,
+    DMSans_800ExtraBold,
+    DynaPuff_600SemiBold,
+    DynaPuff_700Bold,
+  });
+
+  if (!fontsLoaded && !fontError) return null;
+
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
       <DemoProvider>
-        <Navigation />
+        <AuthProvider>
+          <Navigation />
+        </AuthProvider>
       </DemoProvider>
     </SafeAreaProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  loading: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.colors.background,
+  },
+  update: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    padding: 28,
+    backgroundColor: theme.colors.background,
+  },
+  updateTitle: {
+    color: theme.colors.ink,
+    fontSize: 22,
+    fontWeight: "700",
+    textAlign: "center",
+  },
+  updateBody: {
+    color: theme.colors.muted,
+    fontSize: 16,
+    lineHeight: 24,
+    textAlign: "center",
+  },
+});

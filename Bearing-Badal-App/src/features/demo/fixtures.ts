@@ -17,7 +17,6 @@ export type Quote = {
   bearing: string;
   option: Option;
   quantity: number;
-  status: "Requested" | "Quoted" | "Closed";
   createdAt: string;
 };
 export const bearings: Bearing[] = [
@@ -99,7 +98,6 @@ export const initialQuotes: Quote[] = [
     bearing: "6204",
     option: bearings[1]!.options[0]!,
     quantity: 24,
-    status: "Requested",
     createdAt: "2026-10-10T07:00:00Z",
   },
   {
@@ -108,7 +106,6 @@ export const initialQuotes: Quote[] = [
     bearing: "6306",
     option: bearings[2]!.options[0]!,
     quantity: 12,
-    status: "Quoted",
     createdAt: "2026-10-09T06:30:00Z",
   },
   {
@@ -117,7 +114,6 @@ export const initialQuotes: Quote[] = [
     bearing: "30205",
     option: bearings[3]!.options[0]!,
     quantity: 8,
-    status: "Closed",
     createdAt: "2026-10-08T05:00:00Z",
   },
 ];
