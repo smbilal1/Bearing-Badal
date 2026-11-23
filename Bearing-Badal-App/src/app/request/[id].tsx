@@ -1,23 +1,39 @@
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useCallback, useState } from "react";
 import { Button } from "@/components/button";
 import { Card } from "@/components/card";
 import { Screen } from "@/components/screen";
 import { goBack } from "@/navigation/back";
 import { Typography } from "@/components/typography";
-import { useDemo } from "@/features/demo/provider";
+import { demoEnabled, useDemo } from "@/features/demo/provider";
+import { getQuote } from "@/features/customer/api";
+import type { Quote } from "@/features/demo/fixtures";
+import { ActivityIndicator } from "react-native";
+import { theme } from "@/theme/tokens";
 export default function RequestScreen() {
   const { id, created } = useLocalSearchParams<{
     id: string;
     created?: string;
   }>();
   const { quotes } = useDemo();
-  const quote = quotes.find((q) => q.id === id);
+  const [remoteQuote, setRemoteQuote] = useState<Quote | null>(null);
+  const [loading, setLoading] = useState(!demoEnabled);
+  const [error, setError] = useState("");
+  const quote = demoEnabled ? quotes.find((q) => q.id === id) : remoteQuote;
+  useFocusEffect(useCallback(() => {
+    if (demoEnabled || !id) return;
+    let active = true;
+    setLoading(true); setError("");
+    void getQuote(id).then((item) => { if (active) setRemoteQuote(item); }).catch((caught) => { if (active) setError(caught instanceof Error ? caught.message : "Could not load this request."); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [id]));
+  if (loading) return <Screen><ActivityIndicator color={theme.colors.primary} /></Screen>;
   if (!quote)
     return (
       <Screen>
         <Typography variant="title">Request not found</Typography>
         <Typography variant="caption">
-          Return to your requests to choose another reference.
+          {error || "Return to your requests to choose another reference."}
         </Typography>
         <Button
           title="My Requests"
@@ -50,6 +66,8 @@ export default function RequestScreen() {
           Supplier: {quote.option.supplier}
         </Typography>
         <Typography>Requested quantity: {quote.quantity}</Typography>
+        {!!quote.replyVia && <Typography>Reply via: {quote.replyVia === "email" ? "Email" : "WhatsApp"}{quote.replyTo ? ` · ${quote.replyTo}` : ""}</Typography>}
+        {quote.isBackorder && <Typography>Ordered on request</Typography>}
         <Typography variant="caption">
           {new Date(quote.createdAt).toLocaleString("en-GB", {
             timeZone: "Asia/Karachi",

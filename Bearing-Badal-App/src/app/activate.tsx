@@ -11,7 +11,7 @@ import { goBack } from "@/navigation/back";
 export default function ActivateScreen() {
   const { signIn } = useDemo();
   const auth = useAuth();
-  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -32,14 +32,14 @@ export default function ActivateScreen() {
     try {
       if (demoEnabled) {
         if (
-          username.trim() !== "demo.customer" ||
+          email.trim().toLowerCase() !== "demo@bearingbadal.com" ||
           code.trim().toUpperCase() !== "DEMO-SETUP"
         ) {
-          throw new Error("Check your username and setup code, then try again.");
+          throw new Error("Check your email and setup code, then try again.");
         }
         signIn();
       } else {
-        await auth.activate(username, code, password);
+        await auth.activate(email, code, password);
       }
       setPassword("");
       setConfirmation("");
@@ -67,11 +67,13 @@ export default function ActivateScreen() {
       </Typography>
       <Card>
         <Field
-          label="Username"
-          value={username}
-          onChangeText={setUsername}
+          label="Email"
+          value={email}
+          onChangeText={setEmail}
           autoCapitalize="none"
           autoCorrect={false}
+          keyboardType="email-address"
+          autoComplete="email"
         />
         <Field
           label="Setup code"

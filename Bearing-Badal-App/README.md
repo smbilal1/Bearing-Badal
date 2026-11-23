@@ -1,6 +1,6 @@
 # Bearing Badal App
 
-Customer app for Android and iOS. Expo SDK 57, React Native 0.86.3, React 19.2.3,
+Customer app for Android and iOS. Expo SDK 58, React Native 0.88.0, React 19.3.0,
 strict TypeScript 5.9.3 and Expo Router. This folder builds independently of `backend/`.
 
 The SDK template now suggests TypeScript 6; 5.9.3 is deliberately retained for the selected
@@ -32,16 +32,15 @@ From this directory with the toolchain below active:
 npm.cmd run preview
 ```
 
-Open **http://localhost:8081** and sign in with `demo.customer` / `demo-password`.
-The login landing screen uses rich white, royal blue and silver, with the toothed silver bearing
-behind a rounded silver login panel, username/password fields and one sign-in action. Password
-visibility is available in the field.
-The setup screen remains a separate prototype route; it is not linked from this login design.
+Open **http://localhost:8081**. Use `demo@bearingbadal.com` / `demo-password`, or create an
+in-memory preview account with an email, mobile number and password of at least 10 characters.
+The preview verification code is `482913`.
 
-Try bearing **6205**: SKF simulates available, NSK simulates unavailable. Enter a positive
-whole-number quantity, check availability, then request a demo quote. Changing the option
-or quantity clears the result. New requests appear in My Requests. Refreshing the page,
-signing out or resetting sample requests restores the initial data.
+The initial screen gives search tips without listing bearings. Search **6205**, choose a
+bearing/brand card, then enter or scroll to a quantity. Availability checks after the value
+settles. The preview uses synthetic results. Request a quote, choose Email or WhatsApp, and
+agree to ordering if the quantity is unavailable. New requests appear in My Requests. The
+preview makes no backend calls and sends no email or WhatsApp messages.
 
 `npm.cmd run preview:native` starts the same demo over LAN for a compatible Expo Go client.
 Both devices must share a reachable network. This requires an Expo Go version supporting

@@ -1,0 +1,18 @@
+import type { components } from "./generated";
+type Schema = components["schemas"];
+export type Admin = Schema["AdminMeOut"];
+export type Tokens = Schema["TokenPairOut"];
+export type Customer = Schema["CustomerAdminOut"];
+export type SetupCode = Schema["SetupCodeOut"];
+export type Phone = Schema["PhoneOut"];
+export type Bearing = Schema["BearingAdminOut"];
+export type BearingDetail = Schema["BearingDetailAdminOut"];
+export type Option = Schema["BearingOptionAdminOut"];
+export type Brand = Schema["BrandAdminOut"];
+export type Supplier = Schema["SupplierAdminOut"];
+export type Quote = Schema["QuoteAdminOut"];
+export type QuoteDetail = Schema["QuoteDetailAdminOut"];
+export type QuoteStatus = Schema["QuoteStatusIn"]["status"];
+export type ImportRecord = Schema["CatalogImportOut"];
+export type ImportDetail = Schema["CatalogImportDetailOut"];
+export type Page<T> = { items: T[]; total: number };

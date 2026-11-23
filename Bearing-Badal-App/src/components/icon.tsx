@@ -13,6 +13,7 @@ const paths = {
   "arrow-left": "M20 12H4 M11 5l-7 7 7 7",
   "chevron-right": "M9 5l7 7-7 7",
   close: "M6 6l12 12 M18 6L6 18",
+  check: "M5 12l4 4L19 6",
   "log-out": "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
   refresh: "M20 7a8 8 0 1 0 1 8 M20 3v5h-5",
   help: "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4 M12 17h.01",

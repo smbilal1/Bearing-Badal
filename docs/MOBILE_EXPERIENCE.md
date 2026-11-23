@@ -1,74 +1,31 @@
 # Customer app screen map
 
-Date: 11 October 2026
-Scope: `Bearing-Badal-App/` only. Backend work belongs to its separate workflow.
+Updated: 27 October 2026. Scope and acceptance criteria: [APP_V1_PLAN.md](APP_V1_PLAN.md). Backend support: [audit](APP_BACKEND_AUDIT.md).
 
-## Navigation and journey
+| Screen / surface | Purpose and key states |
+|---|---|
+| Login | Email/password, create-account link, secondary admin reset/setup route; invalid credentials, offline, throttled, expired approval window |
+| Create account | Email, password, mobile number; validation and submitting; generic signup response does not prove account creation |
+| Verify email | Existing backend requires code plus signup password; resend cooldown, invalid/expired code, attempts exhausted; successful verification starts account access |
+| Approval pending / blocked | Five-day deadline passed without approval; retry access, support and logout; approval permits entry again, deactivation stays blocked |
+| Home / Search tab | Before a query: branding, app introduction and short search/quantity/quote tips; no bearing list or blank-query fetch |
+| Search results | Paginated matches; text cards with bearing name/number and exactly one brand; loading, no matches, offline/retry |
+| Filter sheet | City/company choices from all current matches; dependent valid choices, draft Apply/Reset/Cancel, loading/error; no invented choices |
+| Bearing / quantity | Identity and exact option, large editable quantity with vertical snapping selector and accessible step controls; debounced settled-value checks, available/unavailable, 429, offline, stale-result protection |
+| Quote reply sheet | Email or WhatsApp with destination shown; ordering consent if unavailable; cancel, submit, validation, stock-change conflict, uncertain retry |
+| Confirmation / request detail | Persisted reference, bearing/brand/type, quantity, date, reply channel/destination and backorder indication; no status tracking |
+| My Requests | Own history, search and brand/type/quantity-range filters; loading, empty, pagination, refresh/error |
+| Account | Email/mobile/profile, approval deadline/state, support, sign-out |
+| Update required | Minimum-version explanation, store link and retry |
 
-```text
-Start -> minimum-version check -> restore/validate saved session
-  |
-  +-> signed out: Login <-> Set password (new account/admin reset)
-  |
-  +-> signed in: Search | My Requests | Account
-                  |
-                  +-> Bearing detail -> Choose option -> Enter quantity
-                                                        |
-                                                        +-> Check availability
-                                                             |
-                                                             +-> Request quote
-                                                                  |
-                                                                  +-> Reference/confirmation
-                                                                       -> Request detail
-```
+## Journey rules
 
-No public registration, supplier portal, checkout, payment or customer stock-count screen.
-The development demo implements the full sample journey. Live auth, data loading and server-backed
-guards remain integration work.
+Signup -> verify email (existing backend requirement) -> signed-in instructional home. Subsequent login uses email/password. Access is temporary for five days until approved; check the server on restore/foreground and gate private screens at known expiry. This is an approval window, not a paid subscription.
 
-| Screen | Purpose | Essential states | API readiness |
-|---|---|---|---|
-| Login | Username/password; link to set password | Submitting, invalid credentials, throttled, offline | Existing |
-| Set password | Username/setup code/new password | Validation, invalid/expired code, disabled account | Existing |
-| Search | Bearing number/brand/supplier and filters | Loading, empty, results, pagination, error | B4 search route exists; filter-choice route absent |
-| Bearing detail | Active options grouped by number | Loading, missing/discontinued option, error | B4 detail route exists |
-| Quantity check | Positive whole quantity and explicit Yes/No | Checking, available, unavailable, rate limit, offline | B4 route exists; 10 per option/day and 200 total/day |
-| Quote confirmation | Persisted reference and next action | Submitting, confirmed, uncertain network outcome | B4 create route exists; requires Idempotency-Key |
-| My Requests | Personal history with statuses | Loading, empty, paginated history, refresh/error | B4 list route exists |
-| Request detail | Snapshot of option, requested quantity, dates/status | Loading, inaccessible/missing request, error | B4 detail route exists; owner scoped |
-| Account | Own company/contact details, logout, support | Loading, offline, logout | Profile/logout existing |
-| Update required | Explain required store update | Required version, store action, retry | Minimum-version endpoint existing |
+Home -> non-empty search -> single-brand card -> exact option and quantity -> settled availability -> Request quote -> choose reply channel and any ordering consent -> submit -> persisted reference -> history. Clearing search restores home tips. Back preserves the previous query; completed submission returns to history without duplicating routes.
 
-## Product behavior
+A card may not mix brands. Backend grouped results can contain several supplier/type options even for one brand; require an unambiguous option before making availability or quote calls. Do not choose the first option silently.
 
-- The first login uses the admin-issued setup code to choose a password. Password resets use
-  that same screen after the admin issues another code. Never collect a public sign-up.
-- Do not expose catalog/private data before session validation. Offline does not automatically
-  delete the saved session, but cannot grant new access or verify current availability.
-- Customer quantities are displayed; stock quantities never reach customer UI or logs.
-- Each option or quantity change clears availability. Checking is always a deliberate action.
-- Keep one quote idempotency key through retries. Show confirmation after the server acknowledges
-  persistence, not after a button press or a locally queued request. No automatic offline submission.
-- Pricing and sale completion happen outside the app. Status is informational, controlled by
-  the backend. History is restricted to the authenticated customer.
-- Unavailable quantities may still be quoted as backorders (`is_backorder: true`) per the current
-  backend; explain the longer lead time before submission. Direct contact is the access-request default;
-  support contact information still needs the business's actual details.
+A changed quantity/option immediately invalidates the previous availability. Do not check during wheel movement, on every keystroke, in the background, or after a rate limit automatically. Show "We can order it for you on request" when unavailable; explicit consent belongs in the quote sheet. If the backend discovers changed availability on submission, return to that consent step.
 
-## Initial visual direction
-
-The development-only preview implements these screens with labelled synthetic data.
-Run `npm run preview` in `Bearing-Badal-App` and sign in with `demo.customer` / `demo-password`. Availability outcomes
-are fixed fixtures; quotes exist only in memory and no emails are sent. Review the journey
-now, then replace fixtures with generated types from the current customer API contract.
-Live auth/session restore, network/error states, pagination and native-device checks remain
-integration work. Production confirmation must still wait for server persistence.
-
-Use system fonts, a light neutral background, white cards, royal blue primary color, generous
-spacing and clearly labelled tabs. Keep screen layouts responsive for phones/tablets and
-accessible at large text sizes. Shared primitives are `Screen`, `Typography` and `Card`;
-forms/buttons/loading/error components follow with the features that need them.
-
-App naming currently uses **Bearing Badal**, matching the repository. Icons/identifier namespace
-remain placeholders until business branding is supplied. English initially; isolate copy as
-the feature set grows and preserve the option of later Urdu/RTL support.
+Quote success means saved, not email delivered. The business receives an internal notification and replies manually by the chosen channel. No customer status tracking, supplier messaging, checkout, payment or admin UI. Demo remains development-only and makes no backend calls; no customer-facing preview disclaimer per owner instruction.

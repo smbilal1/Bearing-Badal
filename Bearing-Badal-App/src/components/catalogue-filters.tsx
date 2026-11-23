@@ -6,64 +6,48 @@ import { Icon } from "./icon";
 import { Typography } from "./typography";
 import { theme } from "@/theme/tokens";
 
-export type CatalogueFilterValue = { brand: string | null; family: string | null };
-export const emptyCatalogueFilters: CatalogueFilterValue = { brand: null, family: null };
+export type CatalogueFilterValue = { company: string | null; city: string | null };
+export const emptyCatalogueFilters: CatalogueFilterValue = { company: null, city: null };
 
-export function CatalogueFilters({ value, brands, families, onApply, onClose }: {
+export function CatalogueFilters({ value, companies, cities, cityAvailable = true, validCompaniesByCity = {}, validCitiesByCompany = {}, onApply, onClose }: {
   value: CatalogueFilterValue;
-  brands: string[];
-  families: string[];
+  companies: string[];
+  cities: string[];
+  cityAvailable?: boolean;
+  validCompaniesByCity?: Record<string, string[]>;
+  validCitiesByCompany?: Record<string, string[]>;
   onApply: (value: CatalogueFilterValue) => void;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(value);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
-      <View style={styles.overlay}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Dismiss filters" style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View accessibilityViewIsModal style={[styles.sheet, { maxHeight: height - insets.top - 24, paddingBottom: Math.max(insets.bottom, 16) }]}>
-          <View style={styles.handle} />
-          <View style={styles.header}>
-            <View style={styles.headerCopy}>
-              <Typography variant="heading">Refine your search</Typography>
-              <Typography variant="caption">Find the right fit for your requirement.</Typography>
-            </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close filters" onPress={onClose} style={styles.close}>
-              <Icon name="close" size={20} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-            {([
-              { key: "brand", title: "Brand", items: brands },
-              { key: "family", title: "Bearing family", items: families },
-            ] as const).map(({ key, title, items }) => (
-              <View key={key} style={styles.group}>
-                <Typography style={styles.label}>{title}</Typography>
-                <View accessibilityRole="radiogroup" accessibilityLabel={title} style={styles.options}>
-                  {[null, ...items].map((item) => {
-                    const selected = draft[key] === item;
-                    return (
-                      <Pressable key={item ?? "all"} accessibilityRole="radio" accessibilityLabel={item ?? `All ${key === "brand" ? "brands" : "families"}`} accessibilityState={{ checked: selected }} aria-checked={selected} onPress={() => setDraft((current) => ({ ...current, [key]: item }))} style={[styles.choice, selected && styles.selected]}>
-                        <Typography style={[styles.choiceText, selected && styles.selectedText]}>{item ?? "All"}</Typography>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          </ScrollView>
-          <View style={styles.actions}>
-            <Pressable accessibilityRole="button" onPress={() => setDraft(emptyCatalogueFilters)} style={styles.reset}>
-              <Typography style={styles.resetText}>Reset filters</Typography>
-            </Pressable>
-            <View style={styles.apply}><Button title="Apply filters" onPress={() => onApply(draft)} icon="arrow-right" /></View>
-          </View>
+  const availableCompanies = draft.city ? validCompaniesByCity[draft.city] ?? [] : companies;
+  const availableCities = draft.company ? validCitiesByCompany[draft.company] ?? [] : cities;
+  return <Modal visible transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+    <View style={styles.overlay}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Dismiss filters" style={StyleSheet.absoluteFill} onPress={onClose} />
+      <View accessibilityViewIsModal style={[styles.sheet, { maxHeight: height - insets.top - 24, paddingBottom: Math.max(insets.bottom, 16) }]}>
+        <View style={styles.handle} />
+        <View style={styles.header}>
+          <View style={styles.headerCopy}><Typography variant="heading">Filter results</Typography><Typography variant="caption">Choose from matches for your search.</Typography></View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close filters" onPress={onClose} style={styles.close}><Icon name="close" size={20} /></Pressable>
+        </View>
+        <ScrollView contentContainerStyle={styles.content}>
+          {([ { key: "company" as const, title: "Company", values: availableCompanies }, { key: "city" as const, title: "City", values: availableCities } ]).map(({ key, title, values }) => <View key={key} style={styles.group}>
+            <Typography style={styles.label}>{title}</Typography>
+            {key === "city" && !cityAvailable ? <Typography variant="caption">Location details are not available for live results yet.</Typography> : <View accessibilityRole="radiogroup" accessibilityLabel={title} style={styles.options}>
+              {[null, ...values].map((item) => { const selected = draft[key] === item; return <Pressable key={item ?? "all"} accessibilityRole="radio" accessibilityLabel={item ?? `All ${title.toLowerCase()}s`} accessibilityState={{ checked: selected }} onPress={() => setDraft((current) => key === "company" ? ({ company: item, city: item && current.city && !(validCompaniesByCity[current.city] ?? []).includes(item) ? null : current.city }) : ({ city: item, company: item && current.company && !(validCitiesByCompany[current.company] ?? []).includes(item) ? null : current.company }))} style={[styles.choice, selected && styles.selected]}><Typography style={[styles.choiceText, selected && styles.selectedText]}>{item ?? "All"}</Typography></Pressable>; })}
+            </View>}
+          </View>)}
+        </ScrollView>
+        <View style={styles.actions}>
+          <Pressable accessibilityRole="button" onPress={() => setDraft(emptyCatalogueFilters)} style={styles.reset}><Typography style={styles.resetText}>Reset filters</Typography></Pressable>
+          <View style={styles.apply}><Button title="Apply filters" onPress={() => onApply(draft)} icon="arrow-right" /></View>
         </View>
       </View>
-    </Modal>
-  );
+    </View>
+  </Modal>;
 }
 
 const styles = StyleSheet.create({

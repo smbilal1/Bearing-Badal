@@ -4,16 +4,20 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type PropsWithChildren,
 } from "react";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 import Constants from "expo-constants";
 import { demoEnabled } from "@/features/demo/provider";
 import {
   ApiError,
   clearCustomerSession,
   customerLogin,
+  customerSignup,
+  verifySignup,
+  resendSignupCode,
   customerLogout,
   getCustomerProfile,
   getAppConfig,
@@ -28,9 +32,17 @@ type AuthState = {
   profile: CustomerProfile | null;
   updateRequired: boolean;
   minimumVersion: string | null;
-  signIn: (username: string, password: string) => Promise<void>;
+  accessPaused: boolean;
+  accessCheckError: string;
+  accessMessage: string;
+  recheckAccess: () => Promise<void>;
+  clearAccessMessage: () => void;
+  signIn: (email: string, password: string) => Promise<void>;
+  signup: (email: string, password: string, phone: string) => Promise<void>;
+  verifySignup: (email: string, code: string, password: string) => Promise<void>;
+  resendSignupCode: (email: string) => Promise<void>;
   activate: (
-    username: string,
+    email: string,
     setupCode: string,
     password: string,
   ) => Promise<void>;
@@ -45,6 +57,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [updateRequired, setUpdateRequired] = useState(false);
   const [minimumVersion, setMinimumVersion] = useState<string | null>(null);
+  const [accessPaused, setAccessPaused] = useState(false);
+  const [accessCheckError, setAccessCheckError] = useState("");
+  const [accessMessage, setAccessMessage] = useState("");
+  const accessCheckInFlight = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -97,6 +113,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   const finishSignIn = useCallback(async () => {
     setHasSession(true);
+    setAccessMessage("");
     try {
       setProfile(await getCustomerProfile());
     } catch (error) {
@@ -114,17 +131,73 @@ export function AuthProvider({ children }: PropsWithChildren) {
     setReady(true);
   }, []);
 
+  const recheckAccess = useCallback(async () => {
+    if (!hasSession || accessCheckInFlight.current) return;
+    accessCheckInFlight.current = true;
+    setAccessPaused(true);
+    setAccessCheckError("");
+    try {
+      setProfile(await getCustomerProfile());
+      setAccessPaused(false);
+    } catch (error) {
+      if (error instanceof ApiError && ["invalid_session", "trial_expired", "account_disabled"].includes(error.code)) {
+        await clearCustomerSession();
+        setHasSession(false);
+        setProfile(null);
+        setAccessPaused(false);
+        setAccessMessage(error.code === "account_disabled" ? "This account is currently disabled. Please contact Bearing Badal." : "Your access window has ended. Once an administrator approves your account, sign in again.");
+        return;
+      }
+      // Keep private screens covered until the server can confirm whether approval was granted.
+      setAccessCheckError("We couldn't confirm your account access. Check your connection and try again.");
+    } finally {
+      accessCheckInFlight.current = false;
+    }
+  }, [hasSession]);
+
+  useEffect(() => {
+    if (!hasSession || profile?.access_status !== "trial" || !profile.trial_ends_at) return;
+    const expiry = Date.parse(profile.trial_ends_at);
+    if (!Number.isFinite(expiry)) return;
+    const checkIfDue = () => {
+      if (Date.now() >= expiry) void recheckAccess();
+    };
+    const remaining = expiry - Date.now();
+    const timer = remaining > 0 ? setTimeout(checkIfDue, remaining + 100) : undefined;
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") checkIfDue();
+    });
+    if (remaining <= 0 && AppState.currentState === "active") checkIfDue();
+    return () => {
+      if (timer) clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [hasSession, profile?.access_status, profile?.trial_ends_at, recheckAccess]);
+
   const signIn = useCallback(
-    async (username: string, password: string) => {
-      await customerLogin(username, password);
+    async (email: string, password: string) => {
+      await customerLogin(email, password);
       await finishSignIn();
     },
     [finishSignIn],
   );
 
+  const signup = useCallback(async (email: string, password: string, phone: string) => {
+    await customerSignup({ email, password, phone });
+  }, []);
+
+  const verify = useCallback(async (email: string, code: string, password: string) => {
+    await verifySignup({ email, code, password });
+    await finishSignIn();
+  }, [finishSignIn]);
+
+  const resendCode = useCallback(async (email: string) => {
+    await resendSignupCode({ email });
+  }, []);
+
   const activate = useCallback(
-    async (username: string, setupCode: string, password: string) => {
-      await setCustomerPassword(username, setupCode, password);
+    async (email: string, setupCode: string, password: string) => {
+      await setCustomerPassword(email, setupCode, password);
       await finishSignIn();
     },
     [finishSignIn],
@@ -136,14 +209,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
     } finally {
       setHasSession(false);
       setProfile(null);
+      setAccessPaused(false);
       // Ensure stale local state is removed even if the API request failed.
       await clearCustomerSession();
     }
   }, []);
 
   const value = useMemo(
-    () => ({ ready, hasSession, profile, updateRequired, minimumVersion, signIn, activate, signOut }),
-    [ready, hasSession, profile, updateRequired, minimumVersion, signIn, activate, signOut],
+    () => ({ ready, hasSession, profile, updateRequired, minimumVersion, accessPaused, accessCheckError, accessMessage, recheckAccess, clearAccessMessage: () => setAccessMessage(""), signIn, signup, verifySignup: verify, resendSignupCode: resendCode, activate, signOut }),
+    [ready, hasSession, profile, updateRequired, minimumVersion, accessPaused, accessCheckError, accessMessage, recheckAccess, signIn, signup, verify, resendCode, activate, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

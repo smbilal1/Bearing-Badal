@@ -1,28 +1,50 @@
-import { useState } from "react";
-import { router } from "expo-router";
+import { useCallback, useState } from "react";
+import { router, useFocusEffect } from "expo-router";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { BrandLogo } from "@/components/brand-logo";
 import { Icon } from "@/components/icon";
 import { Screen } from "@/components/screen";
 import { Typography } from "@/components/typography";
 import { RequestFilters, emptyRequestFilters } from "@/components/request-filters";
-import { useDemo } from "@/features/demo/provider";
+import { demoEnabled, useDemo } from "@/features/demo/provider";
+import { listQuotes } from "@/features/customer/api";
+import type { Quote } from "@/features/demo/fixtures";
 import { theme } from "@/theme/tokens";
 
 export default function RequestsScreen() {
   const { quotes } = useDemo();
+  const [liveQuotes, setLiveQuotes] = useState<Quote[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [loading, setLoading] = useState(!demoEnabled);
+  const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState(emptyRequestFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const records = demoEnabled ? quotes : liveQuotes;
   const term = query.trim().toLowerCase();
   const active = Boolean(filters.brand || filters.type || filters.minimum || filters.maximum);
-  const visible = quotes.filter((q) =>
+  const visible = records.filter((q) =>
     (!term || `${q.reference} ${q.bearing} ${q.option.brand} ${q.option.type}`.toLowerCase().includes(term)) &&
     (!filters.brand || q.option.brand === filters.brand) &&
     (!filters.type || q.option.type === filters.type) &&
     (!filters.minimum || q.quantity >= Number(filters.minimum)) &&
     (!filters.maximum || q.quantity <= Number(filters.maximum)),
   );
+  async function refresh() {
+    if (demoEnabled) return;
+    setLoading(true); setError("");
+    try { const result = await listQuotes(0); setLiveQuotes(result.items); setTotal(result.total); setOffset(result.items.length); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not load your requests."); }
+    finally { setLoading(false); }
+  }
+  useFocusEffect(useCallback(() => { if (!demoEnabled) void refresh(); }, []));
+  async function loadMore() {
+    setLoading(true); setError("");
+    try { const result = await listQuotes(offset); setLiveQuotes((current) => [...current, ...result.items]); setOffset((current) => current + result.items.length); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not load more requests."); }
+    finally { setLoading(false); }
+  }
   return (
     <Screen>
       <BrandLogo />
@@ -39,6 +61,7 @@ export default function RequestsScreen() {
       </View>
       <View style={styles.summary}>
         <Typography variant="caption">{visible.length} {visible.length === 1 ? "request" : "requests"}</Typography>
+        {!demoEnabled && <Pressable accessibilityRole="button" accessibilityLabel="Refresh requests" onPress={() => void refresh()} style={styles.clear}><Typography style={styles.clearText}>Refresh</Typography></Pressable>}
         {active && <Pressable accessibilityRole="button" accessibilityLabel="Clear request filters" onPress={() => setFilters(emptyRequestFilters)} style={styles.clear}><Typography style={styles.clearText}>Clear filters</Typography></Pressable>}
       </View>
       <View style={styles.list}>
@@ -57,10 +80,11 @@ export default function RequestsScreen() {
         ))}
       </View>
       {!visible.length && <View style={styles.empty}>
-        <Typography variant="heading">{quotes.length ? "No matching requests" : "No requests yet"}</Typography>
-        <Typography variant="caption">{quotes.length ? "Try another search or change your filters." : "Your quote requests will appear here."}</Typography>
+        <Typography variant="heading">{records.length ? "No matching requests" : "No requests yet"}</Typography>
+        <Typography variant="caption">{error || (records.length ? "Try another search or change your filters." : loading ? "Loading your requests…" : "Your quote requests will appear here.")}</Typography>
       </View>}
-      {filtersOpen && <RequestFilters value={filters} brands={[...new Set(quotes.map((q) => q.option.brand))].sort()} types={[...new Set(quotes.map((q) => q.option.type))].sort()} onClose={() => setFiltersOpen(false)} onApply={(value) => { setFilters(value); setFiltersOpen(false); }} />}
+      {!demoEnabled && offset < total && <Pressable accessibilityRole="button" onPress={() => void loadMore()} style={styles.clear}><Typography style={styles.clearText}>{loading ? "Loading…" : "Load more requests"}</Typography></Pressable>}
+      {filtersOpen && <RequestFilters value={filters} brands={[...new Set(records.map((q) => q.option.brand))].sort()} types={[...new Set(records.map((q) => q.option.type))].sort()} onClose={() => setFiltersOpen(false)} onApply={(value) => { setFilters(value); setFiltersOpen(false); }} />}
     </Screen>
   );
 }

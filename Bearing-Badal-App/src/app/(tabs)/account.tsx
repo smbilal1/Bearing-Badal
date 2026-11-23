@@ -16,13 +16,13 @@ export default function AccountScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const profile = demoEnabled
-    ? { company_name: "Demo Engineering Co.", contact_name: "Demo Customer", username: "demo.customer", email: null }
+    ? demo.profile
     : auth.profile;
   const details = [
+    { label: "Email", value: profile?.email },
+    { label: "Mobile", value: profile?.phone },
     { label: "Company", value: profile?.company_name },
     { label: "Contact", value: profile?.contact_name },
-    { label: "Username", value: profile?.username },
-    { label: "Email", value: profile?.email },
   ].filter((item) => Boolean(item.value));
   async function signOut() {
     if (demoEnabled) {
@@ -54,13 +54,13 @@ export default function AccountScreen() {
         <View style={styles.profileTop}>
           <View style={styles.avatar}><Icon name="account" size={29} color={theme.colors.primary} /></View>
           <View style={styles.profileIdentity}>
-            <Typography variant="eyebrow" style={styles.profileLabel}>CUSTOMER PORTAL</Typography>
-            <Typography variant="heading" style={styles.company}>{profile?.company_name || "Your account"}</Typography>
-            {!!profile?.contact_name && <Typography variant="caption">{profile.contact_name}</Typography>}
+            <Typography variant="eyebrow" style={styles.profileLabel}>CUSTOMER ACCOUNT</Typography>
+            <Typography variant="heading" style={styles.company}>{profile?.email || "Your account"}</Typography>
+            {!!profile && <Typography variant="caption">{profile.access_status === "approved" ? "Approved account" : `Access while approval is pending${profile.trial_ends_at ? ` · until ${new Date(profile.trial_ends_at).toLocaleDateString("en-GB")}` : ""}`}</Typography>}
           </View>
         </View>
         <View style={styles.profileBottom}>
-          <Typography style={styles.username}>{profile?.username || "Profile unavailable offline"}</Typography>
+          <Typography style={styles.username}>{profile?.phone || "Profile unavailable offline"}</Typography>
         </View>
       </View>
 

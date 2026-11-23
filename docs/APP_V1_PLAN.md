@@ -1,115 +1,59 @@
-# Bearing Badal Mobile App — V1 Plan
+# Bearing Badal customer app - V1 plan
 
-Date: 14 October 2026  
-Scope: Android and iOS customer app only. Backend and admin-panel implementation are outside this plan; the app consumes the existing customer API.
+Updated: 27 October 2026. Scope: Android/iOS customer app. Web admin is a later project; backend changes are a separate handoff.
 
-Product sources: [Bearings Platform Product Overview](../../Bearings_Platform_Product_Overview.docx), [Bearings Project PRD](../../Bearings%20Project%20PRD.docx), [mobile screen map](MOBILE_EXPERIENCE.md), [mobile delivery notes](MOBILE_PLAN.md), [mobile stack ADR](adr/0001-mobile-expo-stack.md), and [backend API README](../backend/README.md).
+This revision implements the owner's 27 October instructions and supersedes conflicting flows in the original DOCX documents and older plans. Keep the existing Expo/React Native stack and visual theme. See [screen map](MOBILE_EXPERIENCE.md), [UI direction](APP_UI_DIRECTION.md), [delivery checklist](MOBILE_PLAN.md), and [backend audit](APP_BACKEND_AUDIT.md).
 
-## What is already in place
+## Customer journey
 
-- Expo / React Native app foundation, royal-blue and silver visual theme, responsive login screen, bundled fonts, and a development-only customer journey preview.
-- Phase 1 is now in progress: customer-only OpenAPI types, the SecureStore session layer, login/setup-code activation, refresh rotation, logout, profile display, and minimum-version check are wired into the app. The backend is not currently listening locally, so live API behavior and iOS/Android device storage still need verification.
-- The preview uses synthetic data and does not call the backend. It demonstrates login, catalog search, simulated availability, quote confirmation, history, and sign-out; it is not production authentication or a live quote flow.
-- The backend README documents customer set-password/login, rotating refresh, profile, catalog search/detail, availability, quote create/history, and app-version endpoints. Admin endpoints are separate and must not be used by the customer app.
-- Backend documentation says B1–B4 are implemented/built. B2–B4 database integration tests still need a separate test database branch; the bearing-number normalizer needs a real catalog sample; email currently uses a fake provider. These are backend verification/integration dependencies, not mobile features.
+1. **Create account:** email, password and mobile number. Login uses email/password. The current backend additionally requires an emailed verification code before account creation and issues a session on successful verification. Retain that existing verification step in the implementation plan; phone validation currently checks format, not ownership. Do not claim phone OTP verification exists.
+2. **Five-day approval window:** a newly created, verified account may use the app while awaiting admin approval. The working interpretation is five consecutive 24-hour days from account creation, matching the backend's verification-time start. Approval removes the deadline; deactivation still blocks access. At expiry without approval, block private app features and show an approval-pending screen with retry, support and sign-out, rather than a broken app. Server time/access checks are authoritative. Revalidate on foreground and handle expiry while the app is open. Backend default currently remains seven days and needs correction before live release.
+3. **Home:** logo, search field, a short explanation and useful tips: "Enter a bearing number to search", "Choose the quantity you need", "Request a quote and choose how we reply". No default bearing cards and no empty-query catalogue request. Clearing search restores this home state.
+4. **Search results:** show all matches through pagination. Each text-only card shows only bearing name/number and one brand, with a navigation arrow. Never combine brands in a card. Preserve stable bearing/brand/option identities; do not assume display names uniquely identify records. Current API groups options under a bearing, so adapt by bearing + brand without hiding matches. If several supplier/type options remain, resolve the exact option explicitly before checking availability or requesting a quote.
+5. **Filters:** city and company in a compact sheet with draft selections, Apply, Reset and Cancel. Choices must come from the full matching result set, not a global list or only the loaded page. Recompute valid combinations as criteria change; disable impossible choices, preserve a clear/reset route and discard invalid selections on a new query. Working terminology: company means bearing brand/manufacturer (matching current `/brands` wording); supplier remains a separate internal identity. City must represent the actual supplying location, not the customer's city. Confirm these mappings with the backend data owner before city/company integration; no invented city data.
+6. **Quantity detail:** bearing identity followed by a prominent central editable integer. Support typing and a vertical snapping/scroll selector, plus accessible increment/decrement actions. Use a bounded/virtualized selector rather than rendering 100,000 rows. Quantity starts at 1; validate against server limits. On initial settled value and after typing pauses or scrolling settles, debounce approximately 600 ms before checking availability. Never call per animation frame or intermediate wheel value. Cancel queued checks and ignore stale responses after option/quantity changes. Show only checking / available / unavailable / error; never stock counts.
+7. **Unavailable:** show "Not available in this quantity. We can order it for you on request." Keep Request quote available after a completed check, with explicit consent to ordering in the confirmation sheet. This records a request, not payment, a purchase order, or a guaranteed delivery date.
+8. **Request quote:** tapping opens a sheet asking Email or WhatsApp, showing the account destination, quantity and bearing. Do not silently select a reply channel. For unavailable quantities, require agreement to ordering on request. Confirm sends `reply_via` and `order_consent` with a stable idempotency key. If stock changes and the backend returns `order_consent_required`, ask for consent before retrying; never set it silently. Success requires server persistence. The business receives an email and replies manually on the chosen channel; no supplier email or automatic WhatsApp message is promised.
+9. **My Requests:** personal history, reference, bearing/brand/type, requested quantity, date, reply preference/destination and ordering-on-request indication. Keep search and brand/type/quantity-range filters; no customer status badges, tracking or timelines. History filter completeness across pages remains an API dependency.
+10. **Account:** email, mobile, available profile fields, approval state/deadline, support and logout. Keep admin-issued password setup/reset as a secondary route using email. No public admin, supplier, payment or checkout features.
 
-## First demo — reviewable app walkthrough
+## Implementation phases
 
-Keep the current preview isolated from real authentication. At the product owner's request, customer-facing preview disclaimers are removed; sample-mode behavior and credentials remain documented for developers. Follow [the UI direction](APP_UI_DIRECTION.md). The walkthrough should let a reviewer:
+### 1. Updated demo and contract alignment
 
-1. Sign in with the sample account and sign out.
-2. Search sample bearings and inspect grouped options.
-3. Select an option, enter a whole-number quantity, and see simulated Yes/No availability.
-4. Submit a sample quote and see its reference in personal demo history.
-5. See loading, empty, invalid-input, unavailable, and error states at phone and tablet sizes.
+Regenerate app-local OpenAPI types; migrate username login/profile assumptions to email. Update synthetic fixtures for signup/verification, pending/expired access, search-first home, single-brand cards, quantity selector, filters and reply selection. Keep demo development-only and isolated from API calls; customer-facing demo disclaimers remain removed per owner instruction. No email-delivery claims.
 
-Demo data must remain synthetic. Demo mode must stay disabled in staging and production and make no backend calls. Removing presentation banners does not make the preview a live stock check or quote submission. Do not claim that email was delivered. The first demo is a UI review milestone; live API integration follows it.
+Done when: the revised walkthrough works without backend access, invalid inputs and stale availability are handled, and preview tests pass. City fixtures are synthetic, not evidence that live city filtering exists.
 
-## V1 customer features
+### 2. Live identity and access
 
-1. **Activation and sign-in:** username + one-time setup code to set a customer-chosen password; later sign-in with username/password. No public registration or access-request form in V1. Restore the customer session securely, support logout, handle disabled accounts, and honor the backend minimum-version response.
-2. **Catalog:** search by bearing number, brand, or supplier; show active bearings with their available options grouped under the bearing number in text cards with themed metadata footers. Use the brand wordmark in the header. Provide brand and bearing-family filters in a sheet beside search with explicit Apply/Reset actions; avoid persistent filter-chip rows. Map filters to the customer API during live integration. Include pagination and useful no-result, loading, offline, and retry states.
-3. **Availability:** customer chooses one option and enters a positive whole quantity. The app explicitly requests a check and displays only available / not available in that quantity. A changed quantity or option clears the previous result. Handle the backend’s 429 limit without automatic retry or background re-check.
-4. **Quote request:** allow a request after a positive check and support the backend’s current “quote anyway” backorder behavior when unavailable, with clear longer-lead-time wording. Show success only after the API confirms persistence. Preserve the same idempotency key for retries of the same intent.
-5. **My requests:** list and view only the signed-in customer’s requests, with reference, bearing/option, requested quantity, date and backorder indication. Provide history search and brand, bearing-type and requested-quantity range filters. Do not show status tabs, badges or progress tracking. Include empty, loading, offline, and error states.
-6. **Account:** show the customer’s basic profile, provide sign-out, and show a straightforward support/contact route. No supplier login, payment, checkout, push notification, public catalog, or admin features in the customer app.
+Integrate signup, verify-email, resend-code, email login, profile, secure restore, refresh, logout and minimum-version checks. Handle rate limits, invalid/expired codes, duplicate signup's generic response, disabled accounts and expiry. Keep signup password in transient memory only until verification; clear on completion/cancel and require re-entry after restart. Use backend `access_status` and `trial_ends_at`, never a client-created five-day entitlement. Obtain the backend five-day policy fix and real verification email delivery.
 
-### Request history (customer app scope)
+Done when: signup/login and exact expiry/approval boundaries work on staging, including previously issued tokens, foreground restoration and approval after expiry.
 
-My Requests is a searchable record of previous submissions, not a status tracker. Display the reference, bearing number, brand/type, requested quantity, date and request details. Filter by brand, type and an inclusive quantity range. ?Amount? means quantity; the customer response contains no quoted price.
+### 3. Search and quantity
 
-The backend currently contains internal status fields, but the customer app intentionally does not display them or promise workflow updates. Do not add status tabs, badges, timelines or status polling. Pricing and sale follow-up are handled directly with the business.
+Connect paginated search, single-brand card mapping, exact option selection and result-scoped city/company filters after API gaps are resolved. Debounce/cancel requests, retain query when returning from details, and virtualize long lists. Connect settled quantity checks without polling or automatic retries. Existing limits are 10 checks per option/day and 200 per customer/day; quote rechecks also consume the budget. This is a usability risk for a wheel selector and must be tested/agreed with the backend owner, not bypassed.
 
-For live integration, use the customer quote list/detail endpoints and refresh history on entry, pull-to-refresh and after confirmed submission. Keep cached records scoped to the signed-in customer and clear them on logout. Current customer-list filters do not cover brand/type/quantity: do not apply those filters to only one server page. Before release, establish a complete-data filtering strategy within the existing API or coordinate additional server-side filters separately; backend implementation is outside this chat. Demo history uses in-memory synthetic records and resets on reload/sign-out.
+Done when: blank home makes no catalogue call, all matching pages are reachable, filter choices remain accurate beyond page one, and fast quantity changes cannot display stale results or flood checks.
 
-## Delivery phases
+### 4. Quote, history and pilot
 
-### 0. Demo polish and UX sign-off
+Connect reply-choice/consent sheet, idempotent quote submission, request detail/history and business-email verification. Preserve a key across uncertain retries of the same intent; changing option, quantity or reply preference is a new intent. Never auto-submit offline. Verify missing phone, stock change, duplicate tap, request failure and account isolation. Complete signed iOS/Android device checks, support details and production email configuration before pilot.
 
-Finish the screen flow and responsive behavior using the existing fixtures and the shared UI direction. Review small iPhone/Android sizes, a larger phone, and tablet. Confirm accessibility labels, keyboard behavior, text scaling, filter apply/reset behavior, and the documented distinction between preview and live operation. Keep mock models separate from API types.
+Done when: a real staging request persists once, the business receives the correct email, chosen reply details are accurate and both platforms pass the revised journey.
 
-**Done when:** the demo walkthrough is repeatable, understandable without backend access, and preview smoke checks pass.
+## Security, performance and release checks
 
-### 1. API contract and secure identity
+- SecureStore for tokens; HTTPS outside local development; serialize refresh rotation. No passwords/tokens/verification codes in logs, analytics or persisted app state. Keep backend/admin credentials out of the app.
+- Server enforces approval and customer ownership on every private request. A client countdown is informative only. Do not reveal cached private screens after known expiry; ordinary network failure must not be reported as rejection.
+- Never receive/display stock counts or supplier contact details. Clear account caches and cancel requests on logout/account change. No persistent catalogue/history cache in v1.
+- No availability polling, background refetch or repeated checks for an unchanged settled value. A prior response is not current after edits or offline transitions. Handle 429 with a clear stop/retry state; never automatically retry it.
+- Reuse bundled fonts/icons and existing UI components. Avoid large wheel/UI dependencies without measured need. Measure native build size after asset/dependency changes.
+- Safe areas, keyboard, text scaling, screen-reader adjustment controls and normal iPhone portrait fit must remain usable. Back navigation pops naturally.
+- Typecheck, lint, focused preview tests, native exports and signed physical-device tests. Cover expiry boundary, late approval, rapid typing/scrolling, stale responses, result-scoped filters across pages, unavailable consent, reply-channel choice and idempotency.
+- Verify database migrations and real email delivery in staging. Unit tests and source inspection do not establish deployment readiness. No backend or admin implementation is authorized by this documentation update.
 
-Use a non-production backend `/openapi.json` to generate app-local TypeScript types. Implement one typed API transport, normalized `{code, message}` errors, loading/cancellation behavior, SecureStore session persistence, and a single shared in-flight refresh operation. Integrate setup, login, session restore, profile, logout, and minimum-version handling. Remove demo access from all non-development builds.
+## Current implementation distinction
 
-**Done when:** activation/login/logout and session restoration work on Android and iOS against a non-production API; expired, revoked, disabled, and temporarily offline sessions behave distinctly and safely.
-
-### 2. Catalog and search
-
-Connect catalog search/detail to the customer endpoints. Debounce input, cancel stale requests, and paginate server results without calling admin routes. Map sheet filters to supported server criteria; do not filter only the currently loaded page of a paginated catalogue. Preserve the original user query for display and let the server normalize search.
-
-**Done when:** users can search, browse grouped options, paginate, recover from errors, and never see stock or supplier contact data.
-
-### 3. Availability, quote, and history
-
-Connect explicit availability checks, quote submission, quote detail/history, and history browsing filters. Match backend quantity limits, 429 behavior, backorder policy, and idempotency. Do not auto-submit offline quotes; reconcile an ambiguous result with the same idempotency key when online.
-
-**Done when:** the complete customer flow succeeds on staging, duplicate taps/retries create one request, and account A cannot access account B’s history.
-
-### 4. Pilot and release readiness
-
-Build signed staging binaries and validate on representative physical iOS and Android devices. Verify API environment separation, support/version behavior, privacy-safe crash reporting, app-store metadata, rollback/release procedure, and measured package size. Ship to a small invited pilot before broad distribution.
-
-**Done when:** release checks below pass and the product owner approves the pilot build.
-
-## Security and privacy requirements
-
-- Keep access/refresh credentials only in OS-protected SecureStore; never put them in AsyncStorage, logs, analytics, screenshots, or error reports. Treat the backend’s opaque tokens as opaque values.
-- Serialize refresh-token rotation across concurrent requests. Do not blindly retry an ambiguous refresh request. Retain a session during ordinary network failures; clear it on confirmed revocation, logout, or disabled access.
-- Use HTTPS for staging/production. Development API URLs are public configuration, not secrets. Do not embed backend credentials or admin credentials in the app.
-- Use only `/api/v1/customer` routes from the app. Never call admin endpoints or rely on client-side authorization for access control.
-- Never render, store, log, infer, or transmit stock counts. Display only the availability result for the requested quantity. Never expose supplier email/phone or another customer’s data.
-- Clear account-scoped query/cache state on logout or account change; cancel in-flight requests for the previous account. Avoid persistent catalog/history caches in V1.
-- Keep demo mode development-only and ensure staging/production builds fail closed if demo mode is enabled.
-- Scrub tokens, passwords, request bodies, customer identifiers, and quote details from crash/error telemetry. Keep production logs minimal.
-
-## Performance, reliability, and accessibility
-
-- Stay with the current Expo/React Native stack. Add a dependency only for a concrete V1 need; use Expo-compatible versions and avoid large UI, icon, animation, chat, database, or analytics packages without measured value.
-- Keep catalog data on the server. Debounce/cancel search, paginate results, cap query-cache retention, and use virtualized lists for long result/history screens.
-- Optimize supplied images and fonts; avoid bundled catalog data and duplicate assets. Measure release download/installed sizes on fixed devices and compare after native dependency or asset changes. Investigate unexplained growth rather than setting an unmeasured size promise.
-- Availability is a deliberate action, never a background query. Cached availability is not current availability; clear it when option or quantity changes and do not display it as current offline.
-- Support current and previous major iOS/Android versions as the initial target. Validate safe areas, keyboard, Android back behavior, touch sizes, screen-reader labels, and system text scaling on devices.
-- Use plain user-facing error messages while retaining actionable backend error codes for app logic. Provide retry for safe reads; do not automatically retry availability or quote writes unless using the same idempotency key.
-
-## Verification and release gates
-
-- Every milestone: TypeScript typecheck, lint, Expo dependency check, and focused tests for changed behavior.
-- Automated tests: auth/session and refresh concurrency; validation and error mapping; search/pagination; availability reset and 429; quote idempotency/backorder; account cache isolation; no stock/admin/supplier data in customer UI.
-- Browser preview smoke tests continue to protect the synthetic demo. Add device end-to-end coverage for activation/login, search, availability, quote, history, logout, and offline recovery before pilot.
-- Export and build both Android and iOS. JavaScript export is not a substitute for signed native builds or device testing.
-- Test against a staging API and test database, not production. Confirm the backend’s B2–B4 integration checks, real catalog normalization, and transactional email provider/delivery before making real customer-facing commitments. The mobile app may show a quote as submitted when persisted; it must not claim an email was delivered unless the product explicitly surfaces delivery state.
-- Keep separate development, staging, and production app identities/API URLs. Roll out to invited users first and retain a tested rollback path.
-
-## Product decisions used by this plan
-
-- Login is username + one-time setup code for first-time password setup, then username/password; no self-registration.
-- An unavailable quantity can still be quoted as a backorder, matching the current backend behavior. Confirm the wording with the product owner before pilot.
-- Customers see only their own requests. The app does not include WhatsApp, admin, supplier, payment, or public-website workflows.
-- OpenAPI is the app/backend contract. Do not hand-copy API models or invent endpoints for features the customer API does not expose.
-
-## Immediate next step
-
-When the backend is reachable, rerun `npm run api:types` against its non-production OpenAPI endpoint and compare the live schema with the source-generated types. Then verify activation, login, refresh, profile, logout, and app-version handling against the running service. Keep the demo runnable independently while this integration is verified.
+The existing app is the previous demo flow, with username-based generated auth types and sample catalogue/quotes. It has not yet implemented this revised journey. Backend support is partial; the detailed evidence and handoff are in [APP_BACKEND_AUDIT.md](APP_BACKEND_AUDIT.md). Start with phase 1 after this plan update.

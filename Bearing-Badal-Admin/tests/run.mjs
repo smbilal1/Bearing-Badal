@@ -1,0 +1,351 @@
+import { chromium, expect } from "@playwright/test";
+import { spawn, execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, createWriteStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { mockBackend } from "./mock-backend.mjs";
+
+const appPort = Number(process.env.TEST_PORT ?? 3101);
+const backendPort = appPort + 1;
+const origin = `http://127.0.0.1:${appPort}`;
+mkdirSync(".qa", { recursive: true });
+const fixture = await mockBackend(backendPort);
+const log = createWriteStream(".qa/server.log");
+const child = spawn(
+  process.execPath,
+  [
+    path.resolve("node_modules/next/dist/bin/next"),
+    "dev",
+    "--hostname",
+    "127.0.0.1",
+    "--port",
+    String(appPort),
+  ],
+  {
+    env: {
+      ...process.env,
+      NODE_ENV: "development",
+      BACKEND_URL: `http://127.0.0.1:${backendPort}`,
+      APP_ORIGIN: origin,
+      ADMIN_SESSION_SECRET: randomBytes(32).toString("hex"),
+      NEXT_TELEMETRY_DISABLED: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
+child.stdout.pipe(log);
+child.stderr.pipe(log);
+let browser;
+try {
+  let ready = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (child.exitCode !== null)
+      throw new Error("Preview stopped. See .qa/server.log.");
+    try {
+      ready = (await fetch(`${origin}/login`)).ok;
+    } catch {}
+    if (ready) break;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  if (!ready) throw new Error("Preview did not start. See .qa/server.log.");
+  const executablePath =
+    process.env.PREVIEW_BROWSER_PATH ??
+    [
+      "C:/Program Files/Google/Chrome/Application/chrome.exe",
+      "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    ].find(existsSync);
+  browser = await chromium.launch({ executablePath });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const mutationHeaders = {
+    Origin: origin,
+    "X-Admin-Request": "1",
+    "Content-Type": "application/json",
+  };
+  expect((await page.request.get(`${origin}/api/admin/options`)).status()).toBe(
+    401,
+  );
+  await page.goto(`${origin}/overview`);
+  await expect(
+    page.getByRole("heading", { name: "Welcome back." }),
+  ).toBeVisible();
+  await page.screenshot({ path: ".qa/login.png", fullPage: true });
+  async function login(email) {
+    await page.getByLabel("Email address").fill(email);
+    await page
+      .getByLabel("Password", { exact: true })
+      .fill("portal-test-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: /Good to see you/ }),
+    ).toBeVisible();
+  }
+  await login("admin@bearing.test");
+  await expect(
+    page.getByRole("link", { name: /Awaiting approval/ }),
+  ).toContainText("2");
+  await expect.poll(() => fixture.state.refreshCount).toBe(1);
+  expect(fixture.state.replayCount).toBe(0);
+  const sessionCookie = (await context.cookies()).find(
+    (cookie) => cookie.name === "bearing_admin_session",
+  );
+  expect(sessionCookie?.httpOnly).toBe(true);
+  expect(sessionCookie?.sameSite).toBe("Strict");
+  expect(await page.evaluate(() => document.cookie)).not.toContain(
+    "bearing_admin_session",
+  );
+  expect(
+    (
+      await page.request.post(`${origin}/api/admin/brands`, {
+        headers: { ...mutationHeaders, Origin: "https://evil.test" },
+        data: { name: "Rejected" },
+      })
+    ).status(),
+  ).toBe(403);
+  expect(
+    (await page.request.get(`${origin}/api/admin/not-an-endpoint`)).status(),
+  ).toBe(404);
+  await page.screenshot({ path: ".qa/overview.png", fullPage: true });
+
+  await page.getByRole("link", { name: "Customers", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Open customer buyer0@atlas.test" })
+    .click();
+  await page
+    .getByRole("button", { name: "Approve account", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Approve account", exact: true })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect
+    .poll(() => fixture.state.customers[0].access_status)
+    .toBe("approved");
+  await expect(
+    page
+      .getByRole("dialog", { name: "Customer details" })
+      .getByText("Approved", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Reset password", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Reset password" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(
+    page.getByText("TEST-SETUP-1234", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Customer details" })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
+  await page.getByRole("button", { name: "Add customer", exact: true }).click();
+  await page.getByLabel("Email address").fill("new@factory.test");
+  await page.getByLabel("Company", { exact: true }).fill("New Factory");
+  await page.getByRole("button", { name: "Create approved account" }).click();
+  await expect(page.getByText("TEST-NEW-1234", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+
+  await page.getByRole("link", { name: "Brands", exact: true }).click();
+  await page.getByRole("button", { name: "Add brand" }).click();
+  await page.getByLabel("Brand name").fill("FAG");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Open FAG", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("link", { name: "Stock & options", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Open 6205 · SKF", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Update stock", exact: true }).click();
+  await page.getByLabel("Exact stock quantity").fill("55");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.poll(() => fixture.state.options[0].stock).toBe(55);
+  await page
+    .getByRole("dialog", { name: "Option details" })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
+  await page.screenshot({ path: ".qa/catalogue.png", fullPage: true });
+
+  await page.getByRole("link", { name: "Quote requests", exact: true }).click();
+  await page.getByRole("button", { name: "Open request BB-2026-0001" }).click();
+  await expect(
+    page.getByText("Email provider has not been configured.", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Update status", exact: true })
+    .click();
+  await page.getByLabel("New status").selectOption("quoted");
+  await page.getByLabel("Internal note").fill("Replied by email.");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.poll(() => fixture.state.quotes[0].status).toBe("quoted");
+  await page
+    .getByRole("dialog", { name: "BB-2026-0001", exact: true })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV", exact: true }).click();
+  const download = await downloadPromise;
+  const csv = await readFile(await download.path(), "utf8");
+  expect(csv.split("\r\n")).toHaveLength(31);
+  expect(csv).toContain("'=HYPERLINK");
+  await page.screenshot({ path: ".qa/quotes.png", fullPage: true });
+
+  await page
+    .getByRole("link", { name: "Catalogue imports", exact: true })
+    .click();
+  await page
+    .getByLabel("Catalogue file")
+    .setInputFiles({
+      name: "invalid.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "bearing_number,brand,supplier,stock\n6205,Unknown,Precision Supply Co.,20",
+      ),
+    });
+  await expect(
+    page.getByText("Brand does not exist.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Apply import" }),
+  ).toBeDisabled();
+  await page
+    .getByRole("dialog", { name: "invalid.csv" })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
+  await page
+    .getByLabel("Catalogue file")
+    .setInputFiles({
+      name: "conflict.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "bearing_number,brand,supplier,stock\n6205,SKF,Precision Supply Co.,20",
+      ),
+    });
+  await page.getByRole("button", { name: "Apply import", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Apply catalogue import" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(
+    page.getByText(
+      "The import was not applied because validation changed. Close this confirmation and review the updated errors.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "Apply catalogue import" })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(
+    page.getByText("Brand was deactivated after preview.", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "conflict.csv" })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
+  await page
+    .getByLabel("Catalogue file")
+    .setInputFiles({
+      name: "catalogue.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "bearing_number,brand,supplier,stock\n6205,SKF,Precision Supply Co.,20",
+      ),
+    });
+  await page.getByRole("button", { name: "Apply import", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Apply catalogue import" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect.poll(() => fixture.state.imports[0].status).toBe("applied");
+  await page
+    .getByRole("button", { name: "Revert import", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Revert catalogue import" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect.poll(() => fixture.state.imports[0].status).toBe("reverted");
+  await page
+    .getByRole("dialog", { name: "catalogue.csv" })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
+
+  await page.getByRole("link", { name: "App settings", exact: true }).click();
+  await page.getByLabel("New minimum version").fill("1.1.0");
+  await page.getByRole("button", { name: "Update minimum version" }).click();
+  await page
+    .getByRole("dialog", { name: "Update minimum app version" })
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect.poll(() => fixture.state.version).toBe("1.1.0");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("link", { name: "Customers", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "People behind the requests." }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Customers", exact: true }),
+  ).not.toBeInViewport();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({ path: ".qa/mobile.png", fullPage: true });
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Welcome back." }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await login("staff@bearing.test");
+  await page.getByRole("link", { name: "Customers", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Add customer", exact: true }),
+  ).toHaveCount(0);
+  expect(
+    (
+      await page.request.post(`${origin}/api/admin/brands`, {
+        headers: mutationHeaders,
+        data: { name: "Forbidden" },
+      })
+    ).status(),
+  ).toBe(403);
+  await expect(
+    page.getByRole("link", { name: "Catalogue imports", exact: true }),
+  ).toHaveCount(0);
+  await page.goto(`${origin}/imports`);
+  await expect(
+    page.getByText("Catalogue imports are available to administrators only."),
+  ).toBeVisible();
+  expect(errors).toEqual([]);
+  console.log(
+    "Admin portal passed: auth and rotation, cookie/CSRF security, role enforcement, approvals/setup codes, catalogue/stock edits, request status/history, paginated CSV, import preview/apply/revert, settings and mobile navigation.",
+  );
+} finally {
+  await browser?.close();
+  if (child.pid && child.exitCode === null) {
+    if (process.platform === "win32") {
+      try {
+        execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+        });
+      } catch {}
+    } else child.kill("SIGTERM");
+  }
+  fixture.server.closeAllConnections();
+  await new Promise((resolve) => fixture.server.close(resolve));
+  log.end();
+}

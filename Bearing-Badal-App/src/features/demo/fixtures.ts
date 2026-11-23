@@ -4,6 +4,9 @@ export type Option = {
   type: string;
   brand: string;
   supplier: string;
+  city?: string | null;
+  brandId?: string;
+  supplierId?: string;
 };
 export type Bearing = {
   id: string;
@@ -18,6 +21,9 @@ export type Quote = {
   option: Option;
   quantity: number;
   createdAt: string;
+  replyVia?: "email" | "whatsapp";
+  replyTo?: string;
+  isBackorder?: boolean;
 };
 export const bearings: Bearing[] = [
   {
@@ -30,18 +36,21 @@ export const bearings: Bearing[] = [
         type: "2RS · Rubber seals",
         brand: "SKF",
         supplier: "Demo Industrial Supply",
+        city: "Karachi",
       },
       {
         id: "6205-nsk",
         type: "ZZ · Metal shields",
         brand: "NSK",
         supplier: "Demo Bearing Traders",
+        city: "Lahore",
       },
       {
         id: "6205-ntn",
         type: "Open",
         brand: "NTN",
         supplier: "Demo Industrial Supply",
+        city: "Karachi",
       },
     ],
   },
@@ -55,12 +64,14 @@ export const bearings: Bearing[] = [
         type: "2RS · Rubber seals",
         brand: "SKF",
         supplier: "Demo Industrial Supply",
+        city: "Karachi",
       },
       {
         id: "6204-nsk",
         type: "ZZ · Metal shields",
         brand: "NSK",
         supplier: "Demo Bearing Traders",
+        city: "Lahore",
       },
     ],
   },
@@ -74,6 +85,7 @@ export const bearings: Bearing[] = [
         type: "ZZ · Metal shields",
         brand: "NTN",
         supplier: "Demo Bearing Traders",
+        city: "Lahore",
       },
     ],
   },
@@ -87,6 +99,7 @@ export const bearings: Bearing[] = [
         type: "Tapered roller",
         brand: "SKF",
         supplier: "Demo Industrial Supply",
+        city: "Karachi",
       },
     ],
   },

@@ -1,5 +1,7 @@
 # Bearings Platform — Architecture & Design Patterns
 
+> Customer flow revision, 27 October 2026: five-day signup approval window, search-first home, single-brand cards, settled quantity checks, city/company result filters and Email/WhatsApp reply selection. See the [backend audit](APP_BACKEND_AUDIT.md) for current implementation gaps. Historical implementation notes below are not proof that this revision is complete. Web admin UI is deferred.
+
 Companion to [REQUIREMENTS.md](REQUIREMENTS.md). Requirement IDs (FR-, NFR-, BR-) are referenced where relevant.
 
 Status: v0.1 draft. Backend and DB are decided; mobile uses Expo/React Native ([ADR 0001](adr/0001-mobile-expo-stack.md)). Frontend stack remains pending.

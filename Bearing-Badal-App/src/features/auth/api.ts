@@ -6,6 +6,9 @@ import type {
   AppConfig,
   CustomerLoginInput,
   CustomerProfile,
+  SignupInput,
+  VerifyEmailInput,
+  ResendCodeInput,
   SetPasswordInput,
   TokenPair,
 } from "./types";
@@ -107,10 +110,10 @@ async function deleteSession() {
 }
 
 export async function customerLogin(
-  username: string,
+  email: string,
   password: string,
 ): Promise<TokenPair> {
-  const body: CustomerLoginInput = { username: username.trim(), password };
+  const body: CustomerLoginInput = { email: email.trim(), password };
   const tokens = await request<TokenPair>("/api/v1/customer/auth/login", {
     method: "POST",
     body: JSON.stringify(body),
@@ -119,13 +122,55 @@ export async function customerLogin(
   return tokens;
 }
 
+export async function customerSignup(input: SignupInput): Promise<void> {
+  await request("/api/v1/customer/auth/signup", {
+    method: "POST",
+    body: JSON.stringify({ ...input, email: input.email.trim() }),
+  });
+}
+
+export async function verifySignup(input: VerifyEmailInput): Promise<TokenPair> {
+  const tokens = await request<TokenPair>("/api/v1/customer/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ ...input, email: input.email.trim(), code: input.code.trim() }),
+  });
+  await writeSession(tokens);
+  return tokens;
+}
+
+export async function resendSignupCode(input: ResendCodeInput): Promise<void> {
+  await request("/api/v1/customer/auth/resend-code", {
+    method: "POST",
+    body: JSON.stringify({ email: input.email.trim() }),
+  });
+}
+
+export async function customerGet<T>(path: string): Promise<T> {
+  return authenticatedRequest<T>(path as CustomerPath);
+}
+
+export async function customerPost<T>(
+  path: string,
+  body: unknown,
+  headers?: Record<string, string>,
+): Promise<T> {
+  const session = await validSession();
+  try {
+    return await request<T>(path as CustomerPath, { method: "POST", body: JSON.stringify(body), headers }, session.access_token);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== "invalid_token") throw error;
+    const refreshed = await refreshSession(session);
+    return request<T>(path as CustomerPath, { method: "POST", body: JSON.stringify(body), headers }, refreshed.access_token);
+  }
+}
+
 export async function setCustomerPassword(
-  username: string,
+  email: string,
   setupCode: string,
   newPassword: string,
 ): Promise<TokenPair> {
   const body: SetPasswordInput = {
-    username: username.trim(),
+    email: email.trim(),
     setup_code: setupCode.trim(),
     new_password: newPassword,
   };

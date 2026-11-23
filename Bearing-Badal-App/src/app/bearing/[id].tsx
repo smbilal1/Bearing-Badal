@@ -1,224 +1,132 @@
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
-import {
-  Image,
-  Pressable,
-  StyleSheet,
-  View,
-} from "react-native";
+import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, View } from "react-native";
 import { Button } from "@/components/button";
-import { Field } from "@/components/field";
 import { Screen } from "@/components/screen";
 import { Typography } from "@/components/typography";
 import { Icon } from "@/components/icon";
-import {
-  bearings,
-  demoAvailability,
-  validQuantity,
-} from "@/features/demo/fixtures";
-import { useDemo } from "@/features/demo/provider";
+import { QuantityPicker } from "@/components/quantity-picker";
+import { bearings as demoBearings, demoAvailability, validQuantity, type Bearing } from "@/features/demo/fixtures";
+import { demoEnabled, useDemo } from "@/features/demo/provider";
+import { checkAvailability, createQuote, getBearing } from "@/features/customer/api";
+import { ApiError } from "@/features/auth/api";
+import { useAuth } from "@/features/auth/provider";
 import { goBack } from "@/navigation/back";
 import { theme } from "@/theme/tokens";
 
 export default function BearingScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const bearing = bearings.find((item) => item.id === id);
-  const { createQuote } = useDemo();
+  const { id, brand } = useLocalSearchParams<{ id: string; brand?: string }>();
+  const [bearing, setBearing] = useState<Bearing | null>(demoEnabled ? demoBearings.find((item) => item.id === id) ?? null : null);
+  const [loading, setLoading] = useState(!demoEnabled);
+  const [loadedId, setLoadedId] = useState(demoEnabled ? id : "");
   const [optionId, setOptionId] = useState("");
-  const [quantity, setQuantity] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [quantityScrolling, setQuantityScrolling] = useState(false);
   const [available, setAvailable] = useState<boolean | null>(null);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
+  const [availabilityLimited, setAvailabilityLimited] = useState(false);
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const [requestError, setRequestError] = useState("");
+  const [replyVia, setReplyVia] = useState<"email" | "whatsapp">("email");
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [orderConsent, setOrderConsent] = useState(false);
   const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
+  const requestGeneration = useRef(0);
   const intent = useRef<string | null>(null);
-  const option = bearing?.options.find((item) => item.id === optionId);
+  const demo = useDemo();
+  const auth = useAuth();
 
-  function clearCheck() {
-    setAvailable(null);
-    setError("");
+  useEffect(() => {
+    if (demoEnabled || !id) return;
+    let active = true;
+    void getBearing(id).then((value) => { if (active) { setBearing(value); setLoadedId(id); } }).catch((caught) => { if (active) { setError(caught instanceof Error ? caught.message : "Could not load this bearing."); setLoadedId(id); } }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [id]);
+
+  const brandOptions = useMemo(() => bearing?.options.filter((item) => !brand || item.brand === brand) ?? [], [bearing, brand]);
+  const selectedOptionId = brandOptions.some((item) => item.id === optionId) ? optionId : brandOptions[0]?.id;
+  const option = brandOptions.find((item) => item.id === selectedOptionId);
+
+  function invalidateCheck() {
+    requestGeneration.current += 1;
+    setAvailable(null); setChecking(false); setError(""); setAvailabilityLimited(false); setRequestError(""); setOrderConsent(false);
     intent.current = null;
   }
 
-  if (!bearing) {
-    return (
-      <Screen>
-        <Pressable accessibilityRole="button" onPress={() => goBack("/")} style={styles.backButton}>
-          <Icon name="arrow-left" size={20} />
-          <Typography style={styles.backText}>Catalogue</Typography>
-        </Pressable>
-        <Typography variant="title">Bearing not found</Typography>
-        <Typography variant="caption">This item may have been removed from the catalogue.</Typography>
-        <Button title="Back to catalogue" onPress={() => goBack("/")} />
-      </Screen>
-    );
+  useEffect(() => {
+    const count = validQuantity(quantity);
+    if (!option || count === null || quantityScrolling) return;
+    const current = ++requestGeneration.current;
+    const timer = setTimeout(() => {
+      setChecking(true); setError(""); setAvailabilityLimited(false); setAvailable(null);
+      const check = demoEnabled ? Promise.resolve({ available: demoAvailability(option.id) }) : checkAvailability(option.id, count);
+      void check.then((result) => { if (requestGeneration.current === current) setAvailable(result.available); }).catch((caught) => { if (requestGeneration.current === current) { const limited = caught instanceof ApiError && caught.code === "availability_limit_reached"; setAvailabilityLimited(limited); setError(limited ? "You have reached today's availability check limit. Please try again tomorrow." : caught instanceof Error ? caught.message : "Availability could not be checked."); } }).finally(() => { if (requestGeneration.current === current) setChecking(false); });
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [option, quantity, quantityScrolling, checkAttempt]);
+
+  const numericQuantity = validQuantity(quantity);
+  async function submitQuote() {
+    if (!bearing || !option || numericQuantity === null || available === null || busy) return;
+    if (replyVia === "whatsapp" && !(demoEnabled ? demo.profile?.phone : auth.profile?.phone)) {
+      setRequestError("Add a mobile number to your account before choosing WhatsApp."); return;
+    }
+    const key = intent.current ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    intent.current = key;
+    setBusy(true); setRequestError("");
+    try {
+      const quote = demoEnabled
+        ? demo.createQuote(bearing, option, numericQuantity, key, replyVia, !available)
+        : await createQuote({ option_id: option.id, quantity: numericQuantity, reply_via: replyVia, order_consent: !available && orderConsent }, key);
+      intent.current = null;
+      setReplyOpen(false);
+      router.replace({ pathname: "/request/[id]", params: { id: quote.id, created: "true" } });
+    } catch (caught) {
+      const apiError = caught instanceof ApiError ? caught : null;
+      if (apiError?.code === "order_consent_required") { setAvailable(false); setOrderConsent(false); setRequestError("Availability changed. Please confirm that you want us to order it before continuing."); setReplyOpen(true); }
+      else setRequestError(apiError?.code === "phone_required" ? "Add a mobile number to your account before choosing WhatsApp." : caught instanceof Error ? caught.message : "We could not submit this request. Please retry.");
+    } finally { setBusy(false); }
   }
 
-  return (
-    <Screen>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back to catalogue" onPress={() => goBack("/")} style={styles.backButton}>
-        <View style={styles.backCircle}><Icon name="arrow-left" size={20} /></View>
-        <Typography style={styles.backText}>Catalogue</Typography>
-      </Pressable>
+  if (loading || (!demoEnabled && loadedId !== id)) return <Screen><ActivityIndicator color={theme.colors.primary} /></Screen>;
+  if (!bearing) return <Screen><Pressable accessibilityRole="button" accessibilityLabel="Back to results" onPress={() => goBack("/")} style={styles.backButton}><Icon name="arrow-left" /><Typography>Search results</Typography></Pressable><Typography variant="title">Bearing unavailable</Typography><Typography variant="caption">{error || "This item may have been removed from the catalogue."}</Typography><Button title="Back to search" onPress={() => goBack("/")} /></Screen>;
 
-      <View style={styles.hero}>
-        <View style={styles.heroCaption}>
-          <Typography style={styles.heroEyebrow}>BEARING SERIES</Typography>
-          <Typography style={styles.heroNumber}>{bearing.number}</Typography>
-          <Typography style={styles.heroDescription}>{bearing.description}</Typography>
-        </View>
-        <Image source={require("../../../assets/bearing-silver.png")} resizeMode="contain" style={styles.heroImage} />
-        <View style={styles.heroMark}><View style={styles.heroMarkInner} /></View>
-      </View>
-
-      <View style={styles.sectionTitle}>
-        <View style={styles.step}><Typography style={styles.stepText}>01</Typography></View>
-        <View style={styles.sectionCopy}>
-          <Typography variant="heading" style={styles.heading}>Choose an option</Typography>
-          <Typography variant="caption">Compare brand and bearing configuration.</Typography>
-        </View>
-      </View>
-
-      <View style={styles.options}>
-        {bearing.options.map((item) => {
-          const selected = optionId === item.id;
-          return (
-            <Pressable
-              key={item.id}
-              accessibilityRole="radio"
-              accessibilityLabel={`${item.brand}, ${item.type}, ${item.supplier}`}
-              accessibilityState={{ checked: selected, disabled: busy }}
-              disabled={busy}
-              onPress={() => { setOptionId(item.id); clearCheck(); }}
-              style={({ pressed }) => [styles.option, selected && styles.selectedOption, pressed && styles.optionPressed]}
-            >
-              <View style={styles.optionTop}>
-                <View style={[styles.brandTile, selected && styles.selectedBrandTile]}>
-                  <Typography style={[styles.brandInitial, selected && styles.selectedBrandInitial]}>{item.brand.slice(0, 1)}</Typography>
-                </View>
-                <View style={styles.optionName}>
-                  <Typography style={styles.brandName}>{item.brand}</Typography>
-                  <Typography variant="caption" style={styles.optionType}>{item.type}</Typography>
-                </View>
-                <View style={[styles.radio, selected && styles.radioSelected]}>
-                  {selected && <View style={styles.radioDot} />}
-                </View>
-              </View>
-              <View style={styles.supplierRow}>
-                <Typography style={styles.supplierLabel}>SUPPLIER</Typography>
-                <Typography style={styles.supplierName}>{item.supplier}</Typography>
-              </View>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <View style={styles.sectionTitle}>
-        <View style={styles.step}><Typography style={styles.stepText}>02</Typography></View>
-        <View style={styles.sectionCopy}>
-          <Typography variant="heading" style={styles.heading}>Your requirement</Typography>
-          <Typography variant="caption">Enter the quantity you need.</Typography>
-        </View>
-      </View>
-      <Field
-        label="Required quantity"
-        placeholder="e.g. 24"
-        keyboardType="number-pad"
+  return <Screen>
+    <Pressable accessibilityRole="button" accessibilityLabel="Back to results" onPress={() => goBack("/")} style={styles.backButton}><View style={styles.backCircle}><Icon name="arrow-left" size={20} /></View><Typography style={styles.backText}>Search results</Typography></Pressable>
+    <View style={styles.hero}><View style={styles.heroCopy}><Typography style={styles.eyebrow}>BEARING</Typography><Typography testID="bearing-number" style={styles.heroNumber} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.55}>{bearing.number}</Typography><Typography variant="caption" style={styles.heroBrand}>{brand || option?.brand}</Typography></View><Image source={require("../../../assets/bearing-silver.png")} resizeMode="contain" style={styles.heroImage} /></View>
+    {brandOptions.length > 1 && <View style={styles.optionPicker}><Typography style={styles.optionLabel}>Choose configuration</Typography>{brandOptions.map((item) => <Pressable key={item.id} accessibilityRole="radio" accessibilityLabel={`${item.brand}, ${item.type}, ${item.supplier}`} accessibilityState={{ checked: selectedOptionId === item.id }} onPress={() => { setOptionId(item.id); invalidateCheck(); }} style={[styles.optionRow, selectedOptionId === item.id && styles.optionSelected]}><View style={{ flex: 1 }}><Typography style={styles.optionBrand}>{item.type}</Typography><Typography variant="caption">{item.supplier}</Typography></View><View style={[styles.radio, selectedOptionId === item.id && styles.radioSelected]} /></Pressable>)}</View>}
+    <View style={styles.quantityHeading}><Typography variant="eyebrow">YOUR QUANTITY</Typography><Typography variant="caption">Swipe or enter a number.</Typography></View>
+    <View style={styles.pickerCard}>
+      <QuantityPicker
         value={quantity}
-        editable={!busy}
-        onChangeText={(value) => { setQuantity(value); clearCheck(); }}
-        error={error}
+        onChange={(value) => { setQuantity(value); invalidateCheck(); }}
+        onScrollingChange={(scrolling) => { setQuantityScrolling(scrolling); if (scrolling) invalidateCheck(); }}
       />
-      <Button
-        title="Check availability"
-        disabled={!option || busy}
-        onPress={() => {
-          if (!option) return;
-          if (validQuantity(quantity) === null) {
-            setError("Enter a whole number between 1 and 100,000.");
-            return;
-          }
-          setError("");
-          setAvailable(demoAvailability(option.id));
-        }}
-      />
-      {available !== null && (
-        <View style={[styles.availability, available ? styles.available : styles.unavailable]}>
-          <View style={styles.availabilityTop}>
-            <View style={[styles.availabilityMark, available ? styles.markAvailable : styles.markUnavailable]}>
-              <Typography style={styles.availabilityGlyph}>{available ? "✓" : "–"}</Typography>
-            </View>
-            <View style={styles.availabilityCopy}>
-              <Typography variant="heading" style={styles.availabilityTitle}>{available ? "Available" : "Not available in that quantity"}</Typography>
-              <Typography variant="caption" style={styles.availabilityBody}>
-                {available ? "You can continue to request a quote for this option." : "Try a different option or contact the supplier."}
-              </Typography>
-            </View>
-          </View>
-          {available && (
-            <Button
-              title="Request a quote"
-              busy={busy}
-              onPress={() => {
-                const count = validQuantity(quantity);
-                if (!option || count === null || busyRef.current) return;
-                busyRef.current = true;
-                setBusy(true);
-                intent.current ??= `${option.id}-${Date.now()}`;
-                const quote = createQuote(bearing, option, count, intent.current);
-                router.replace({ pathname: "/request/[id]", params: { id: quote.id, created: "true" } });
-              }}
-            />
-          )}
-        </View>
-      )}
-    </Screen>
-  );
+      {!!option && <Typography style={styles.quantitySub}>{option.brand} · {option.type}</Typography>}
+    </View>
+    <View style={styles.availability}>
+      {checking ? <View style={styles.statusLine}><ActivityIndicator size="small" color={theme.colors.primary} /><Typography style={styles.statusText}>Checking availability…</Typography></View> : error ? <Typography accessibilityRole="alert" style={styles.error}>{error}</Typography> : available === true ? <View style={styles.statusLine}><View style={[styles.dot, styles.dotAvailable]} /><Typography style={styles.availableText}>Available</Typography></View> : available === false ? <><View style={styles.statusLine}><View style={[styles.dot, styles.dotUnavailable]} /><Typography style={styles.unavailableTitle}>Not available in this quantity</Typography></View><Typography variant="caption">We can order it for you on request.</Typography></> : <Typography variant="caption">Choose a quantity to check availability.</Typography>}
+    </View>
+    {available !== null && !checking && !error && <Button title="Request a quote" onPress={() => { setRequestError(""); setReplyVia("email"); setOrderConsent(false); setReplyOpen(true); }} icon="arrow-right" />}
+    {!!error && !availabilityLimited && numericQuantity !== null && <Button title="Try availability again" secondary onPress={() => { setError(""); setCheckAttempt((value) => value + 1); }} />}
+    <Modal visible={replyOpen} transparent animationType="slide" onRequestClose={() => setReplyOpen(false)}>
+      <View style={styles.modalOverlay}><Pressable accessibilityRole="button" accessibilityLabel="Dismiss quote request" style={StyleSheet.absoluteFill} onPress={() => setReplyOpen(false)} /><View style={styles.sheet}><View style={styles.sheetHandle} /><Typography variant="heading">How should we reply?</Typography><Typography variant="caption">Our team will email you with the request details and reply using your selection.</Typography>
+        {(["email", "whatsapp"] as const).map((channel) => { const destination = channel === "email" ? (demoEnabled ? demo.profile?.email : auth.profile?.email) : (demoEnabled ? demo.profile?.phone : auth.profile?.phone); return <Pressable key={channel} accessibilityRole="radio" accessibilityState={{ checked: replyVia === channel }} onPress={() => { if (replyVia !== channel) intent.current = null; setReplyVia(channel); setRequestError(""); }} style={[styles.replyChoice, replyVia === channel && styles.replyChoiceSelected]}><View style={{ flex: 1 }}><Typography style={styles.optionBrand}>{channel === "email" ? "Email" : "WhatsApp"}</Typography><Typography variant="caption">{destination || (channel === "email" ? "Email address unavailable" : "Add a mobile number in your account")}</Typography></View><View style={[styles.radio, replyVia === channel && styles.radioSelected]} /></Pressable>; })}
+        {!available && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: orderConsent }} onPress={() => setOrderConsent((value) => !value)} style={styles.consent}><View style={[styles.checkbox, orderConsent && styles.checkboxChecked]}>{orderConsent && <Icon name="check" size={15} color="#fff" />}</View><Typography style={styles.consentText}>I agree that Bearing Badal may arrange to order this bearing for me.</Typography></Pressable>}
+        {!!requestError && <Typography accessibilityRole="alert" style={styles.error}>{requestError}</Typography>}
+        <Button title="Send quote request" onPress={submitQuote} busy={busy} disabled={!available && !orderConsent} />
+        <Pressable accessibilityRole="button" onPress={() => setReplyOpen(false)} style={styles.cancel}><Typography style={styles.cancelText}>Cancel</Typography></Pressable>
+      </View></View>
+    </Modal>
+  </Screen>;
 }
 
 const styles = StyleSheet.create({
-  backButton: { minHeight: 42, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 10 },
-  backCircle: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 17, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
-  backText: { color: theme.colors.ink, fontSize: 14, fontWeight: "600" },
-  hero: { minHeight: 220, borderRadius: 22, backgroundColor: theme.colors.primarySoft, overflow: "hidden", justifyContent: "center", paddingHorizontal: 22, borderWidth: 1, borderColor: "#E1E7F6" },
-  heroCaption: { zIndex: 1, maxWidth: "57%", gap: 6 },
-  heroEyebrow: { color: theme.colors.primary, fontSize: 10, fontWeight: "700", letterSpacing: 1.25 },
-  heroNumber: { color: theme.colors.ink, fontSize: 39, lineHeight: 45, fontWeight: "700", letterSpacing: -1.5 },
-  heroDescription: { color: theme.colors.muted, fontSize: 12, lineHeight: 18 },
-  heroImage: { position: "absolute", width: 245, height: 245, right: -58, top: -8 },
-  heroMark: { position: "absolute", width: 44, height: 44, borderRadius: 22, right: 19, bottom: 17, backgroundColor: "rgba(255,255,255,0.8)", alignItems: "center", justifyContent: "center" },
-  heroMarkInner: { width: 18, height: 18, borderWidth: 2, borderColor: theme.colors.primary, borderRadius: 9 },
-  sectionTitle: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 3 },
-  step: { width: 36, height: 36, borderRadius: 12, backgroundColor: theme.colors.primary, alignItems: "center", justifyContent: "center" },
-  stepText: { color: "#fff", fontSize: 12, fontWeight: "700", letterSpacing: 0.4 },
-  sectionCopy: { flex: 1, gap: 1 },
-  heading: { fontSize: 18, lineHeight: 24 },
-  options: { gap: 10 },
-  option: { position: "relative", overflow: "hidden", backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 17, padding: 14, gap: 11 },
-  selectedOption: { borderColor: theme.colors.primary, backgroundColor: "#F8FAFF" },
-  optionPressed: { opacity: 0.85 },
-  optionTop: { flexDirection: "row", alignItems: "center", gap: 12 },
-  brandTile: { width: 44, height: 44, borderRadius: 14, backgroundColor: theme.colors.accentSoft, alignItems: "center", justifyContent: "center" },
-  selectedBrandTile: { backgroundColor: theme.colors.primary },
-  brandInitial: { color: theme.colors.accent, fontSize: 19, fontWeight: "700" },
-  selectedBrandInitial: { color: "#fff" },
-  optionName: { flex: 1, gap: 1 },
-  brandName: { color: theme.colors.ink, fontSize: 16, fontWeight: "700" },
-  optionType: { fontSize: 13 },
-  radio: { width: 21, height: 21, borderRadius: 11, borderWidth: 1.5, borderColor: "#B9C1CF", alignItems: "center", justifyContent: "center" },
-  radioSelected: { borderColor: theme.colors.primary },
-  radioDot: { width: 11, height: 11, borderRadius: 6, backgroundColor: theme.colors.primary },
-  supplierRow: { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 9, flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
-  supplierLabel: { color: theme.colors.muted, fontSize: 9, letterSpacing: 0.9, fontWeight: "700" },
-  supplierName: { color: theme.colors.ink, fontSize: 11, fontWeight: "500", flexShrink: 1, textAlign: "right" },
-  availability: { padding: 15, borderRadius: 17, borderWidth: 1, gap: 14 },
-  available: { backgroundColor: "#F1F7F3", borderColor: "#D9E9DE" },
-  unavailable: { backgroundColor: theme.colors.accentSoft, borderColor: theme.colors.border },
-  availabilityTop: { flexDirection: "row", alignItems: "flex-start", gap: 11 },
-  availabilityMark: { width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center" },
-  markAvailable: { backgroundColor: "#DDEEE2" },
-  markUnavailable: { backgroundColor: "#E3E7ED" },
-  availabilityGlyph: { color: theme.colors.ink, fontSize: 17, fontWeight: "700" },
-  availabilityCopy: { flex: 1, gap: 2 },
-  availabilityTitle: { color: theme.colors.ink, fontSize: 15, fontWeight: "700" },
-  availabilityBody: { fontSize: 12, lineHeight: 18 },
+  backButton: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 10 }, backCircle: { width: 38, height: 38, borderRadius: 19, backgroundColor: theme.colors.surface, alignItems: "center", justifyContent: "center" }, backText: { fontFamily: theme.fonts.medium, fontSize: 13 },
+  hero: { minHeight: 150, borderRadius: 24, backgroundColor: theme.colors.surface, overflow: "hidden", padding: 20, justifyContent: "center" }, heroCopy: { width: "58%", minWidth: 0 }, eyebrow: { lineHeight: 16, color: theme.colors.primary, fontFamily: theme.fonts.semibold, letterSpacing: 1.5, fontSize: 10 }, heroNumber: { fontFamily: theme.fonts.bold, color: theme.colors.ink, fontSize: 34, lineHeight: 44, letterSpacing: -1 }, heroBrand: { fontFamily: theme.fonts.semibold, color: theme.colors.primary }, heroImage: { position: "absolute", width: 180, height: 180, right: -25, top: -23, opacity: 0.9 },
+  optionPicker: { backgroundColor: theme.colors.surface, borderRadius: 20, padding: 16, gap: 8 }, optionLabel: { fontFamily: theme.fonts.semibold, fontSize: 12, marginBottom: 3 }, optionRow: { minHeight: 58, flexDirection: "row", alignItems: "center", padding: 10, borderRadius: 14, gap: 10 }, optionSelected: { backgroundColor: theme.colors.primarySoft }, optionBrand: { fontFamily: theme.fonts.semibold, color: theme.colors.ink, fontSize: 14 }, radio: { width: 19, height: 19, borderWidth: 1.5, borderColor: theme.colors.border, borderRadius: 10 }, radioSelected: { borderColor: theme.colors.primary, backgroundColor: theme.colors.primary, borderWidth: 5 },
+  quantityHeading: { gap: 4 }, pickerCard: { backgroundColor: theme.colors.surface, borderRadius: 24, padding: 16, alignItems: "center", gap: 12 }, quantitySub: { fontFamily: theme.fonts.semibold, color: theme.colors.muted, fontSize: 12 },
+  availability: { backgroundColor: theme.colors.surface, borderRadius: 18, padding: 16, gap: 7, minHeight: 66, justifyContent: "center" }, statusLine: { minHeight: 26, flexDirection: "row", alignItems: "center", gap: 9 }, statusText: { color: theme.colors.muted }, dot: { width: 9, height: 9, borderRadius: 5 }, dotAvailable: { backgroundColor: "#258260" }, dotUnavailable: { backgroundColor: "#BC7727" }, availableText: { color: "#176A4D", fontFamily: theme.fonts.semibold }, unavailableTitle: { color: theme.colors.ink, fontFamily: theme.fonts.semibold }, error: { color: "#A52F28", lineHeight: 20 },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(25,30,41,0.30)", justifyContent: "flex-end", alignItems: "center" }, sheet: { width: "100%", maxWidth: 640, borderTopLeftRadius: 30, borderTopRightRadius: 30, backgroundColor: theme.colors.surface, paddingHorizontal: 24, paddingTop: 14, paddingBottom: 26, gap: 14 }, sheetHandle: { width: 36, height: 4, borderRadius: 2, backgroundColor: theme.colors.border, alignSelf: "center", marginBottom: 2 }, replyChoice: { minHeight: 66, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16, backgroundColor: theme.colors.background, flexDirection: "row", alignItems: "center", gap: 12 }, replyChoiceSelected: { backgroundColor: theme.colors.primarySoft }, consent: { flexDirection: "row", alignItems: "flex-start", gap: 11, paddingVertical: 5 }, checkbox: { width: 23, height: 23, borderRadius: 7, borderWidth: 1.5, borderColor: theme.colors.border, alignItems: "center", justifyContent: "center" }, checkboxChecked: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary }, consentText: { flex: 1, fontSize: 13, lineHeight: 20, fontFamily: theme.fonts.medium }, cancel: { minHeight: 40, alignItems: "center", justifyContent: "center" }, cancelText: { color: theme.colors.muted, fontFamily: theme.fonts.semibold },
 });

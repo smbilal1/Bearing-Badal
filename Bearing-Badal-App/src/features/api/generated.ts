@@ -4,6 +4,72 @@
  */
 
 export interface paths {
+    "/api/v1/customer/auth/signup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Signup
+         * @description Emails a 6-digit verification code. The answer is the same whether or not the email
+         *     already has an account (an existing account gets no code), so it cannot be used to find
+         *     out who is registered. Signing up again before verifying replaces the details and sends
+         *     a new code (at most once a minute).
+         */
+        post: operations["signup_api_v1_customer_auth_signup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customer/auth/verify-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Email
+         * @description Send the code from the email and the same password as at sign-up. Creates the account,
+         *     starts the free trial and returns a session (the user is logged in). A wrong or expired
+         *     code is 401 `invalid_code`; after 5 wrong tries the code stops working: request a new one.
+         */
+        post: operations["verify_email_api_v1_customer_auth_verify_email_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/customer/auth/resend-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resend Code
+         * @description A new code for a sign-up that is not verified yet (at most once a minute). Same answer
+         *     whether or not such a sign-up exists.
+         */
+        post: operations["resend_code_api_v1_customer_auth_resend_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/customer/auth/login": {
         parameters: {
             query?: never;
@@ -13,7 +79,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /**
+         * Login
+         * @description 403 `trial_expired`: the trial ended and an admin has not approved the account yet.
+         *     403 `account_disabled`: deactivated by an admin.
+         */
         post: operations["login_api_v1_customer_auth_login_post"];
         delete?: never;
         options?: never;
@@ -32,8 +102,8 @@ export interface paths {
         put?: never;
         /**
          * Set Password
-         * @description First login, or after an admin reset: use the one-time setup code to choose a password.
-         *     Returns a session, so the customer is logged in straight away.
+         * @description For customers created by an admin (or after an admin reset): use the one-time setup
+         *     code to choose a password. Returns a session, so the customer is logged in straight away.
          */
         post: operations["set_password_api_v1_customer_auth_set_password_post"];
         delete?: never;
@@ -54,7 +124,8 @@ export interface paths {
         /**
          * Refresh
          * @description Rotates the refresh token: the old one stops working. Clients must not refresh twice in
-         *     parallel with the same token (a second attempt is refused).
+         *     parallel with the same token (a second attempt is refused). Refused once the account loses
+         *     access (trial ended without approval, or deactivated).
          */
         post: operations["refresh_api_v1_customer_auth_refresh_post"];
         delete?: never;
@@ -87,7 +158,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Me */
+        /**
+         * Me
+         * @description The signed-in customer, with access_status ("trial" or "approved") and, during the
+         *     trial, when it ends.
+         */
         get: operations["me_api_v1_customer_me_get"];
         put?: never;
         post?: never;
@@ -117,6 +192,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/customer/brands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Brands
+         * @description The company (brand) filter: brands that have bearings to offer, by name. Pass the id
+         *     as `brand_id` to `GET /bearings`.
+         */
+        get: operations["list_brands_api_v1_customer_brands_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/customer/bearings": {
         parameters: {
             query?: never;
@@ -128,7 +224,7 @@ export interface paths {
          * Search Bearings
          * @description Formatting-tolerant ('6205-2RS' finds '6205 2rs'); exact matches first, then prefix,
          *     then similar numbers. Each bearing lists its active options (filtered by brand/supplier
-         *     when given).
+         *     when given). With `brand_id`, only bearings that have an option of that brand.
          */
         get: operations["search_bearings_api_v1_customer_bearings_get"];
         put?: never;
@@ -168,7 +264,8 @@ export interface paths {
         /**
          * Check Availability
          * @description Checks are limited per option and per day (429 `availability_limit_reached`).
-         *     Not available is a normal answer (`available: false`): a quote can still be requested.
+         *     Not available is a normal answer (`available: false`): the app then offers "we can
+         *     order it for you", and the request is sent with `order_consent: true`.
          */
         post: operations["check_availability_api_v1_customer_availability_post"];
         delete?: never;
@@ -192,10 +289,17 @@ export interface paths {
         put?: never;
         /**
          * Create Quote
-         * @description 201 with the new quote. A retry with the same Idempotency-Key returns the original
-         *     quote with 200 instead of creating a second one; the same key with a different option or
-         *     quantity is a 409 `idempotency_key_reused`. Availability is re-checked on the server;
-         *     if not available the quote is still created, with `is_backorder: true`.
+         * @description 201 with the new request; the business inbox is emailed with the customer's reply
+         *     choice (`reply_via`: `email` or `whatsapp`).
+         *
+         *     - Availability is re-checked on the server. If the quantity is **not available**, the
+         *       request is refused with 409 `order_consent_required`, unless `order_consent` is true
+         *       (the customer agreed that we order it for them); then it is created with
+         *       `is_backorder: true`.
+         *     - `reply_via: whatsapp` needs a phone number on the account (422 `phone_required`).
+         *     - A retry with the same Idempotency-Key returns the original request with 200 instead of
+         *       creating a second one; the same key with a different option, quantity or reply_via is
+         *       a 409 `idempotency_key_reused`.
          */
         post: operations["create_quote_api_v1_customer_quotes_post"];
         delete?: never;
@@ -228,10 +332,49 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** CustomerLoginIn */
-        CustomerLoginIn: {
-            /** Username */
-            username: string;
+        /** SignupIn */
+        SignupIn: {
+            /**
+             * Email
+             * Format: email
+             * @example buyer@company.com
+             */
+            email: string;
+            /**
+             * Phone
+             * @example +923001234567
+             */
+            phone: string;
+            /** Password */
+            password: string;
+        };
+        /**
+         * SignupAcceptedOut
+         * @description Always the same answer, so the endpoint does not reveal which emails have accounts.
+         */
+        SignupAcceptedOut: {
+            /**
+             * Message
+             * @default If this email can be registered, a verification code has been sent to it.
+             */
+            message: string;
+            /** Code Expires In Seconds */
+            code_expires_in_seconds: number;
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
+        /** VerifyEmailIn */
+        VerifyEmailIn: {
+            /** Email */
+            email: string;
+            /**
+             * Code
+             * @example 482913
+             */
+            code: string;
             /** Password */
             password: string;
         };
@@ -258,15 +401,25 @@ export interface components {
              */
             refresh_expires_at: string;
         };
-        /** HTTPValidationError */
-        HTTPValidationError: {
-            /** Detail */
-            detail?: components["schemas"]["ValidationError"][];
+        /** ResendCodeIn */
+        ResendCodeIn: {
+            /** Email */
+            email: string;
+        };
+        /** CustomerLoginIn */
+        CustomerLoginIn: {
+            /**
+             * Email
+             * @example buyer@company.com
+             */
+            email: string;
+            /** Password */
+            password: string;
         };
         /** SetPasswordIn */
         SetPasswordIn: {
-            /** Username */
-            username: string;
+            /** Email */
+            email: string;
             /**
              * Setup Code
              * @example K7QM-3XPA-W9TD
@@ -283,6 +436,9 @@ export interface components {
         /**
          * CustomerMeOut
          * @description What a customer sees about themselves. No admin notes, no credential state.
+         *
+         *     access_status is "trial" until an admin approves the account, then "approved". During the
+         *     trial, show the user when it ends (trial_ends_at).
          */
         CustomerMeOut: {
             /**
@@ -290,14 +446,17 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /** Username */
-            username: string;
+            /** Email */
+            email: string;
+            /** Phone */
+            phone: string | null;
             /** Company Name */
-            company_name: string;
+            company_name: string | null;
             /** Contact Name */
             contact_name: string | null;
-            /** Email */
-            email: string | null;
+            access_status: components["schemas"]["AccessStatus"];
+            /** Trial Ends At */
+            trial_ends_at: string | null;
         };
         /**
          * AppConfigOut
@@ -306,6 +465,16 @@ export interface components {
         AppConfigOut: {
             /** Min Mobile Version */
             min_mobile_version: string | null;
+        };
+        /** BrandCustomerOut */
+        BrandCustomerOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
         };
         /** BearingListCustomerOut */
         BearingListCustomerOut: {
@@ -355,6 +524,12 @@ export interface components {
             option_id: string;
             /** Quantity */
             quantity: number;
+            reply_via: components["schemas"]["ReplyVia"];
+            /**
+             * Order Consent
+             * @default false
+             */
+            order_consent: boolean;
             /** Note */
             note?: string | null;
         };
@@ -383,6 +558,9 @@ export interface components {
             quantity: number;
             /** Is Backorder */
             is_backorder: boolean;
+            reply_via: components["schemas"]["ReplyVia"];
+            /** Reply To */
+            reply_to: string;
             /** Note */
             note: string | null;
             /** Channel */
@@ -420,6 +598,8 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** @enum {string} */
+        AccessStatus: "approved" | "trial" | "trial_expired" | "deactivated";
         /** BearingOptionCustomerOut */
         BearingOptionCustomerOut: {
             /**
@@ -432,16 +612,8 @@ export interface components {
             brand: components["schemas"]["BrandCustomerOut"];
             supplier: components["schemas"]["SupplierCustomerOut"];
         };
-        /** BrandCustomerOut */
-        BrandCustomerOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Name */
-            name: string;
-        };
+        /** @enum {string} */
+        ReplyVia: "email" | "whatsapp";
         /** SupplierCustomerOut */
         SupplierCustomerOut: {
             /**
@@ -461,6 +633,105 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    signup_api_v1_customer_auth_signup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignupIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupAcceptedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_email_api_v1_customer_auth_verify_email_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyEmailIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenPairOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resend_code_api_v1_customer_auth_resend_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResendCodeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupAcceptedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     login_api_v1_customer_auth_login_post: {
         parameters: {
             query?: never;
@@ -614,6 +885,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppConfigOut"];
+                };
+            };
+        };
+    };
+    list_brands_api_v1_customer_brands_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandCustomerOut"][];
                 };
             };
         };

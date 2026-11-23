@@ -3,7 +3,9 @@ import {
   ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable,
   ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from "react-native";
-import { router } from "expo-router";
+import type { TextInputInstance } from "react-native";
+import { Link } from "expo-router";
+import type { Href } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { BrandLogo } from "@/components/brand-logo";
@@ -14,15 +16,15 @@ import { useAuth } from "@/features/auth/provider";
 import { theme } from "@/theme/tokens";
 
 export default function LoginScreen() {
-  const { signIn } = useDemo();
+  const demo = useDemo();
   const auth = useAuth();
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const passwordInput = useRef<TextInput>(null);
-  const [username, setUsername] = useState("");
+  const passwordInput = useRef<TextInputInstance>(null);
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [focused, setFocused] = useState<"username" | "password" | null>(null);
+  const [focused, setFocused] = useState<"email" | "password" | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
@@ -36,19 +38,23 @@ export default function LoginScreen() {
   async function submit() {
     if (busy) return;
     setError("");
+    auth.clearAccessMessage();
     setBusy(true);
     try {
       if (demoEnabled) {
-        if (username.trim() !== "demo.customer" || password !== "demo-password") {
-          throw new Error("Check your username and password, then try again.");
-        }
-        signIn();
+        demo.signInWithPassword(email, password);
       } else {
-        await auth.signIn(username, password);
+        await auth.signIn(email, password);
       }
       setPassword("");
     } catch (caught) {
-      setError(caught instanceof ApiError || caught instanceof Error ? caught.message : "Sign-in failed. Please try again.");
+      if (caught instanceof ApiError && caught.code === "trial_expired") {
+        setError("Your five-day access window has ended. Once an administrator approves your account, you can sign in again.");
+      } else if (caught instanceof ApiError && caught.code === "account_disabled") {
+        setError("This account is currently disabled. Please contact Bearing Badal.");
+      } else {
+        setError(caught instanceof Error ? caught.message : "Sign-in failed. Please try again.");
+      }
     } finally { setBusy(false); }
   }
 
@@ -78,25 +84,25 @@ export default function LoginScreen() {
               <View style={styles.introduction}>
                 <Text style={styles.eyebrow}>YOUR NEXT MOVE STARTS HERE</Text>
                 <Text accessibilityRole="header" style={styles.title}>Welcome back.</Text>
-                <Text style={styles.subtitle}>Find the right bearing. Keep your business moving.</Text>
+                <Text style={styles.subtitle}>Sign in to search bearings and request a quote.</Text>
               </View>
               <View style={styles.form}>
                 <View style={styles.field}>
-                  <Text style={styles.label}>Username</Text>
+                  <Text style={styles.label}>Email</Text>
                   <TextInput
-                    accessibilityLabel="Username"
-                    placeholder="Enter your username"
+                    accessibilityLabel="Email"
+                    placeholder="Enter your email address"
                     placeholderTextColor={theme.colors.muted}
-                    value={username}
-                    onChangeText={(value) => { setUsername(value); setError(""); }}
-                    onFocus={() => setFocused("username")}
+                    value={email}
+                    onChangeText={(value) => { setEmail(value); setError(""); }}
+                    onFocus={() => setFocused("email")}
                     onBlur={() => setFocused(null)}
                     autoCapitalize="none" autoCorrect={false}
-                    textContentType="username" autoComplete="username"
+                    textContentType="emailAddress" autoComplete="email"
                     returnKeyType="next"
                     onSubmitEditing={() => passwordInput.current?.focus()}
                     selectionColor={theme.colors.primary}
-                    style={[styles.input, focused === "username" && styles.focused]}
+                    style={[styles.input, focused === "email" && styles.focused]}
                   />
                 </View>
                 <View style={styles.field}>
@@ -119,17 +125,15 @@ export default function LoginScreen() {
                     </Pressable>
                   </View>
                 </View>
+                {!!auth.accessMessage && <Text accessibilityRole="alert" style={styles.error}>{auth.accessMessage}</Text>}
                 {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
                 <Pressable accessibilityRole="button" accessibilityLabel="Sign in" accessibilityState={{ disabled: busy, busy }} disabled={busy} onPress={submit} style={({ pressed }) => [styles.submit, pressed && styles.pressed, busy && styles.disabled]}>
                   {busy ? <ActivityIndicator color="#FFFFFF" /> : <><Text style={styles.submitLabel}>Sign in</Text><Icon name="arrow-right" size={21} color="#FFFFFF" /></>}
                 </Pressable>
               </View>
               <View style={styles.footer}>
-                <Text style={styles.footerText}>First time here?</Text>
-                <Pressable accessibilityRole="button" onPress={() => router.push("/activate")} style={styles.setupButton}>
-                  <Text style={styles.setupLink}>Set your password</Text>
-                  <Icon name="arrow-right" size={15} color={theme.colors.primary} />
-                </Pressable>
+                <Link href={"/signup" as Href} asChild><Pressable accessibilityRole="button" style={styles.setupButton}><Text style={styles.setupLink}>Create an account</Text><Icon name="arrow-right" size={15} color={theme.colors.primary} /></Pressable></Link>
+                <Link href="/activate" asChild><Pressable accessibilityRole="button" style={styles.setupButton}><Text style={styles.footerText}>Have a setup code?</Text></Pressable></Link>
               </View>
               </View>
             </View>
