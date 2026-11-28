@@ -137,7 +137,10 @@ function allowed(path: string, method: string) {
     /^(customers|brands|suppliers|bearings|options|imports)$/.test(path)
   )
     return true;
-  if (method === "GET" && /^(quotes|me|app-config)$/.test(path)) return true;
+  if (method === "GET" && /^(quotes|me|app-config|overview)$/.test(path))
+    return true;
+  // Data entry form: one stock-list row (creates or updates an option).
+  if (method === "POST" && path === "catalog-entries") return true;
   if (method === "PUT" && path === "app-config") return true;
   if (
     ["GET", "PATCH"].includes(method) &&

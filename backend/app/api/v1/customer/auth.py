@@ -1,7 +1,7 @@
 """Customer authentication for the mobile app (FR-AUTH-1..6) and self sign-up.
 
 Sign-up: POST /signup (email, phone, password) emails a 6-digit code; POST /verify-email
-(email, code, password) creates the account, starts the 7-day trial and logs the user in.
+(email, code, password) creates the account, starts the 5-day trial and logs the user in.
 After the trial, only accounts an admin has approved can log in.
 """
 

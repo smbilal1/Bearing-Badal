@@ -1,4 +1,4 @@
-"""Self sign-up, email codes, the 7-day trial and admin approval (service and HTTP level)."""
+"""Self sign-up, email codes, the 5-day trial and admin approval (service and HTTP level)."""
 
 from collections.abc import AsyncIterator
 from dataclasses import replace

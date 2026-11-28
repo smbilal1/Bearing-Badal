@@ -6,6 +6,7 @@ from app.api.v1.admin import (
     catalog,
     customers,
     imports,
+    overview,
     quotes,
     suppliers,
 )
@@ -18,3 +19,4 @@ router.include_router(catalog.router)
 router.include_router(suppliers.router)
 router.include_router(imports.router)
 router.include_router(quotes.router)
+router.include_router(overview.router)

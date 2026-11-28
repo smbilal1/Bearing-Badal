@@ -67,14 +67,16 @@ async def test_customer_search_shape(session: RecordingSession) -> None:
         offset=0,
         limit=20,
     )
-    count_sql, search_sql = session.sql
-    for sql in (count_sql, search_sql):
-        assert "bearings.number_normalized LIKE" in sql
-        assert "bearings.number_normalized %% " in sql  # pg_trgm operator, escaped for paramstyle
-        assert "CAST(brands.name AS TEXT) ILIKE" in sql
-        assert "CAST(suppliers.name AS TEXT) ILIKE" in sql
-        assert "bearing_options.is_active IS true" in sql
-        assert "option_stock" not in sql
+    # One round trip: the page and its total (count(*) OVER ()); an empty first page needs no
+    # separate count.
+    [search_sql] = session.sql
+    assert "count(*) OVER ()" in search_sql
+    assert "bearings.number_normalized LIKE" in search_sql
+    assert "bearings.number_normalized %% " in search_sql  # pg_trgm operator, escaped
+    assert "CAST(brands.name AS TEXT) ILIKE" in search_sql
+    assert "CAST(suppliers.name AS TEXT) ILIKE" in search_sql
+    assert "bearing_options.is_active IS true" in search_sql
+    assert "option_stock" not in search_sql
     assert "similarity(bearings.number_normalized" in search_sql
     # exact > prefix > similarity, then a stable key ending in id (stable offset paging)
     assert re.search(
@@ -88,7 +90,7 @@ async def test_short_terms_skip_trigram(session: RecordingSession) -> None:
     await CatalogRepository(as_session(session)).search_bearings(
         q="62", active_only=True, offset=0, limit=20
     )
-    assert "%% " not in session.sql[1]
+    assert "%% " not in session.sql[0]
 
 
 async def test_customer_option_listing_never_touches_stock(session: RecordingSession) -> None:

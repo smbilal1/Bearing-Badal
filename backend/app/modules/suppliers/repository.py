@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
 from app.db.like import contains_pattern
+from app.db.paging import fetch_page
 from app.modules.suppliers.models import Supplier, SupplierEmail
 
 
@@ -43,19 +44,14 @@ class SupplierRepository:
             conditions.append(cast(Supplier.name, Text).ilike(contains_pattern(q)))
         if is_active is not None:
             conditions.append(Supplier.is_active.is_(is_active))
-        total = (
-            await self.session.execute(
-                select(func.count()).select_from(Supplier).where(*conditions)
-            )
-        ).scalar_one()
-        stmt = (
-            select(Supplier)
-            .where(*conditions)
-            .order_by(Supplier.name, Supplier.id)
-            .offset(offset)
-            .limit(limit)
+        rows, total = await fetch_page(
+            self.session,
+            select(Supplier).where(*conditions).order_by(Supplier.name, Supplier.id),
+            select(func.count()).select_from(Supplier).where(*conditions),
+            offset=offset,
+            limit=limit,
         )
-        return list((await self.session.execute(stmt)).scalars()), total
+        return [row[0] for row in rows], total
 
 
 class SupplierEmailRepository:

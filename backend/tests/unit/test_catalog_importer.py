@@ -3,6 +3,7 @@
 import io
 import uuid
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 
 import pytest
 from openpyxl import Workbook
@@ -11,11 +12,13 @@ from app.core.exceptions import InvalidInputError
 from app.modules.catalog.importer import (
     MAX_STOCK_QTY,
     BearingState,
+    ExistingOptionKey,
     NamedRef,
     OptionState,
     RawRow,
     ValidRow,
     name_index,
+    new_brand_refs,
     parse_catalog_file,
     plan_import,
     validate_rows,
@@ -116,7 +119,7 @@ def test_parse_xlsx_keeps_numeric_bearing_numbers_intact() -> None:
     [
         (b"bearing_number,brand,supplier\n", "c.csv", "import_empty"),
         (b"", "c.csv", "import_empty"),
-        (b"bearing_number,brand\n6205,SKF\n", "c.csv", "import_missing_columns"),
+        (b"bearing_number,supplier\n6205,KBH\n", "c.csv", "import_missing_columns"),
         (
             b"bearing_number,brand,supplier,stok\n6205,SKF,KBH,1\n",
             "c.csv",
@@ -182,7 +185,9 @@ def test_valid_row_resolves_names_case_insensitively() -> None:
         ({"bearing_number": "--"}, "bearing_number"),
         ({"brand": "Unknown"}, "brand"),
         ({"brand": "OldBrand"}, "brand"),
-        ({"supplier": ""}, "supplier"),
+        ({"supplier": "Nope"}, "supplier"),
+        ({"price": "-1"}, "price"),
+        ({"price": "abc"}, "price"),
         ({"stock": "-1"}, "stock"),
         ({"stock": "1.5"}, "stock"),
         ({"stock": "1,000"}, "stock"),
@@ -255,11 +260,13 @@ def test_plan_creates_bearing_option_and_stock() -> None:
         (uuid.UUID(int=2), 5, None)
     ]
     assert plan.summary() == {
+        "brands_created": 0,
         "bearings_created": 1,
         "bearings_updated": 0,
         "options_created": 1,
         "options_updated": 0,
         "stock_updated": 0,
+        "prices_updated": 0,
         "unchanged": 0,
     }
     snapshot = plan.snapshot()
@@ -277,7 +284,7 @@ def test_plan_two_options_of_one_new_bearing_share_it() -> None:
 def test_plan_updates_only_what_changed_and_keeps_blank_fields() -> None:
     bearing_id, option_id = uuid.uuid4(), uuid.uuid4()
     bearings = {"62052RS": BearingState(bearing_id, "old description")}
-    options = {
+    options: dict[ExistingOptionKey, OptionState] = {
         (bearing_id, SKF.id, KBH.id, "2RS"): OptionState(option_id, "P-1", True, 10),
     }
     plan = plan_import(
@@ -293,6 +300,7 @@ def test_plan_updates_only_what_changed_and_keeps_blank_fields() -> None:
     assert [(s.qty, s.old_qty) for s in plan.stock_changes] == [(3, 10)]
     assert plan.summary()["stock_updated"] == 1
     assert plan.snapshot() == {
+        "created_brand_ids": [],
         "created_bearing_ids": [],
         "created_option_ids": [],
         "bearings": [{"id": str(bearing_id), "description": "old description"}],
@@ -300,6 +308,7 @@ def test_plan_updates_only_what_changed_and_keeps_blank_fields() -> None:
             {"id": str(option_id), "supplier_part_no": "P-1", "is_active": True, "city": None}
         ],
         "stock": [{"option_id": str(option_id), "qty": 10}],
+        "prices": [],
     }
 
 
@@ -325,3 +334,112 @@ def test_plan_creates_stock_row_for_existing_option_without_one() -> None:
     )
     assert [(s.qty, s.old_qty) for s in plan.stock_changes] == [(0, None)]
     assert plan.snapshot()["stock"] == [{"option_id": str(option_id), "qty": None}]
+
+
+# --- The stock list format (2026-11-25): Item, Brand, Quantity, Price; no supplier ----------
+
+
+def test_stock_list_columns_are_understood() -> None:
+    data = b"Item,Brand,Quantity,Price\n6014-2Z NKE,NKE,14,4000\nNU208ECJ SKF,SKF,1,\n"
+    rows = parse_catalog_file(data, "list.csv")
+    assert [r.values for r in rows] == [
+        {"bearing_number": "6014-2Z NKE", "brand": "NKE", "stock": "14", "price": "4000"},
+        {"bearing_number": "NU208ECJ SKF", "brand": "SKF", "stock": "1", "price": ""},
+    ]
+
+
+def test_brand_written_after_the_number_is_removed() -> None:
+    nke = NamedRef(uuid.uuid4(), "NKE", True)
+    valid, errors = validate_rows(
+        [
+            RawRow(2, {"bearing_number": "6014-2Z-C3 NKE", "brand": "NKE", "stock": "46"}),
+            RawRow(3, {"bearing_number": "3312-B-2Z-TV-C3 nke", "brand": "NKE"}),
+            # Not the brand: kept as it is.
+            RawRow(4, {"bearing_number": "6205 2RS", "brand": "NKE"}),
+            # Only the brand: nothing is left to remove it from.
+            RawRow(5, {"bearing_number": "NKE", "brand": "NKE"}),
+        ],
+        name_index([nke]),
+        SUPPLIERS,
+    )
+    assert errors == []
+    assert [r.number for r in valid] == ["6014-2Z-C3", "3312-B-2Z-TV-C3", "6205 2RS", "NKE"]
+    assert all(r.supplier_id is None for r in valid)
+
+
+def test_supplier_is_optional() -> None:
+    valid, errors = validate_rows([raw(supplier="")], BRANDS, SUPPLIERS)
+    assert errors == []
+    assert valid[0].supplier_id is None
+
+
+def test_price_is_parsed_and_rounded_to_cents() -> None:
+    valid, errors = validate_rows(
+        [
+            raw(2, price="3950"),
+            raw(3, price="1,250.5", type="A"),
+            raw(4, price="12.345", type="B"),
+            raw(5, price="", type="C"),
+        ],
+        BRANDS,
+        SUPPLIERS,
+    )
+    assert errors == []
+    assert [r.price for r in valid] == [
+        Decimal("3950.00"),
+        Decimal("1250.50"),
+        Decimal("12.35"),
+        None,
+    ]
+
+
+def test_missing_brands_are_listed_once_for_creation() -> None:
+    rows = [
+        RawRow(2, {"bearing_number": "6014 NKE", "brand": "NKE"}),
+        RawRow(3, {"bearing_number": "6015 NKE", "brand": "nke"}),
+        RawRow(4, {"bearing_number": "6205", "brand": "SKF"}),
+    ]
+    new = new_brand_refs(rows, BRANDS, ids())
+    assert [b.name for b in new] == ["NKE"]
+    valid, errors = validate_rows(rows, {**BRANDS, **name_index(new)}, SUPPLIERS)
+    assert errors == [] and {r.brand_id for r in valid[:2]} == {new[0].id}
+
+
+def test_plan_sets_prices_and_keeps_old_ones_for_revert() -> None:
+    bearing_id, option_id = uuid.uuid4(), uuid.uuid4()
+    options: dict[ExistingOptionKey, OptionState] = {
+        (bearing_id, SKF.id, None, "2RS"): OptionState(
+            option_id, None, True, 5, price=Decimal("10")
+        ),
+    }
+    plan = plan_import(
+        [
+            valid_row(supplier_id=None, qty=5, price=Decimal("12.50")),
+            valid_row(number="6206", number_normalized="6206", supplier_id=None, price=Decimal(7)),
+        ],
+        {"62052RS": BearingState(bearing_id, None)},
+        options,
+        ids(),
+    )
+    assert [(c.option_id, c.price, c.old_price) for c in plan.price_changes] == [
+        (option_id, Decimal("12.50"), Decimal("10")),
+        (plan.new_options[0]["id"], Decimal(7), None),
+    ]
+    assert plan.summary()["prices_updated"] == 1  # the new option's price is not an update
+    assert plan.snapshot()["prices"] == [{"option_id": str(option_id), "price": "10"}]
+
+
+def test_same_price_is_unchanged() -> None:
+    bearing_id, option_id = uuid.uuid4(), uuid.uuid4()
+    options: dict[ExistingOptionKey, OptionState] = {
+        (bearing_id, SKF.id, KBH.id, "2RS"): OptionState(
+            option_id, None, True, 5, price=Decimal("10.00")
+        ),
+    }
+    plan = plan_import(
+        [valid_row(qty=5, price=Decimal("10"))],
+        {"62052RS": BearingState(bearing_id, None)},
+        options,
+        ids(),
+    )
+    assert plan.price_changes == [] and plan.unchanged == 1

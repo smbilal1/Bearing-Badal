@@ -21,7 +21,10 @@ from app.modules.catalog.repository import OptionRow
 from app.modules.catalog.schemas import BearingCustomerOut
 from tests.br1 import STOCK_SENTINEL, assert_no_stock_leak
 
-STOCK_LIKE = re.compile(r"stock|qty|quantity|on_?hand|remaining|available_qty|inventory", re.I)
+# Price is admin-only too (added 2026-11-25): customers get quotes, never prices.
+STOCK_LIKE = re.compile(
+    r"stock|qty|quantity|on_?hand|remaining|available_qty|inventory|price|cost", re.I
+)
 AUDIENCE_SUFFIXES = ("CustomerOut", "PublicOut")
 # Fields that match STOCK_LIKE but hold the customer's own input, never a stock level. Keep this
 # list short and exact; every entry needs a reason.
@@ -107,6 +110,7 @@ def test_admin_option_schema_is_caught_by_the_walk() -> None:
     from app.modules.catalog.admin_schemas import BearingDetailAdminOut
 
     assert "BearingOptionAdminOut.stock" in _stock_fields(BearingDetailAdminOut, set())
+    assert "BearingOptionAdminOut.price" in _stock_fields(BearingDetailAdminOut, set())
     assert "BearingOptionAdminOut.supplier" in _supplier_fields(BearingDetailAdminOut, set())
 
 

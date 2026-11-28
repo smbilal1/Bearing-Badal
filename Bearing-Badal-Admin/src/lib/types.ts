@@ -15,4 +15,5 @@ export type QuoteDetail = Schema["QuoteDetailAdminOut"];
 export type QuoteStatus = Schema["QuoteStatusIn"]["status"];
 export type ImportRecord = Schema["CatalogImportOut"];
 export type ImportDetail = Schema["CatalogImportDetailOut"];
+export type Overview = Schema["OverviewAdminOut"];
 export type Page<T> = { items: T[]; total: number };

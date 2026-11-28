@@ -6,14 +6,21 @@ their references, so 'remove' means is_active = false (DATABASE.md §1, principl
 
 import uuid
 from collections.abc import Mapping
+from decimal import Decimal
 
 from uuid_utils.compat import uuid7
 
 from app.core.clock import Clock, utcnow
-from app.core.exceptions import InvalidInputError, NotFoundError
+from app.core.exceptions import ConflictError, InvalidInputError, NotFoundError
 from app.core.uow import UnitOfWork
 from app.modules.catalog.admin_repository import CatalogAdminRepository, OptionAdminRow
-from app.modules.catalog.importer import MAX_LENGTHS, MAX_STOCK_QTY
+from app.modules.catalog.importer import (
+    MAX_LENGTHS,
+    MAX_PRICE,
+    MAX_STOCK_QTY,
+    clean_brand_name,
+    strip_brand_suffix,
+)
 from app.modules.catalog.models import Bearing, BearingOption, Brand
 from app.modules.catalog.normalize import normalize_bearing_number, normalize_city
 from app.modules.catalog.repository import CatalogRepository
@@ -78,6 +85,12 @@ def check_qty(qty: int) -> int:
             f"Stock must be between 0 and {MAX_STOCK_QTY}.", code="invalid_stock"
         )
     return qty
+
+
+def check_price(price: Decimal | None) -> Decimal | None:
+    if price is not None and not 0 <= price <= MAX_PRICE:
+        raise InvalidInputError(f"Price must be between 0 and {MAX_PRICE}.", code="invalid_price")
+    return price
 
 
 class CatalogAdminService:
@@ -214,17 +227,19 @@ class CatalogAdminService:
         *,
         bearing_id: uuid.UUID,
         brand_id: uuid.UUID,
-        supplier_id: uuid.UUID,
+        supplier_id: uuid.UUID | None = None,
         type: str | None = None,
         supplier_part_no: str | None = None,
         city: str | None = None,
         qty: int = 0,
+        price: Decimal | None = None,
         admin_id: uuid.UUID | None = None,
     ) -> OptionAdminRow:
-        """Creates the option and its stock row in one transaction."""
+        """Creates the option and its stock row in one transaction. The supplier is optional."""
         bearing = await self.get_bearing(bearing_id)
         await self.get_brand(brand_id)
-        await self._get_supplier(supplier_id)
+        if supplier_id is not None:
+            await self._get_supplier(supplier_id)
         now = self.clock()
         option = BearingOption(
             id=uuid7(),
@@ -239,7 +254,11 @@ class CatalogAdminService:
             updated_at=now,
         )
         stock = OptionStock(
-            option_id=option.id, qty=check_qty(qty), updated_by=admin_id, updated_at=now
+            option_id=option.id,
+            qty=check_qty(qty),
+            price=check_price(price),
+            updated_by=admin_id,
+            updated_at=now,
         )
         await self.admin.add_option(option, stock)
         await self.uow.commit()
@@ -274,7 +293,8 @@ class CatalogAdminService:
     async def update_option(
         self, option_id: uuid.UUID, changes: Mapping[str, object]
     ) -> OptionAdminRow:
-        """Changing the supplier is allowed: quotes keep the supplier at request time."""
+        """Changing or removing (None) the supplier is allowed: quotes keep the supplier at
+        request time."""
         _check_fields(changes, OPTION_FIELDS)
         option = await self.admin.get_option(option_id)
         if option is None:
@@ -282,7 +302,12 @@ class CatalogAdminService:
         if "brand_id" in changes:
             option.brand_id = (await self.get_brand(_as_uuid(changes["brand_id"]))).id
         if "supplier_id" in changes:
-            option.supplier_id = (await self._get_supplier(_as_uuid(changes["supplier_id"]))).id
+            supplier_id = changes["supplier_id"]
+            option.supplier_id = (
+                None
+                if supplier_id is None
+                else (await self._get_supplier(_as_uuid(supplier_id))).id
+            )
         if "type" in changes:
             option.type = _optional_text(changes["type"], "type")
         if "supplier_part_no" in changes:
@@ -299,14 +324,120 @@ class CatalogAdminService:
         return await self.get_option(option.id)
 
     async def set_stock(
-        self, option_id: uuid.UUID, qty: int, admin_id: uuid.UUID | None
+        self,
+        option_id: uuid.UUID,
+        qty: int | None,
+        admin_id: uuid.UUID | None,
+        *,
+        price: Decimal | None = None,
+        set_price: bool = False,
     ) -> OptionAdminRow:
+        """Stock and/or price (set_price=True; None clears the price), in one transaction."""
         option = await self.admin.get_option(option_id)
         if option is None:
             raise NotFoundError("Option not found.")
-        await self.admin.set_stock(option.id, check_qty(qty), admin_id, self.clock())
+        now = self.clock()
+        if qty is not None:
+            await self.admin.set_stock(option.id, check_qty(qty), admin_id, now)
+        if set_price:
+            await self.admin.set_price(option.id, check_price(price), admin_id, now)
         await self.uow.commit()
         return await self.get_option(option.id)
+
+    async def save_entry(
+        self,
+        *,
+        bearing_number: str,
+        brand: str,
+        supplier_id: uuid.UUID | None = None,
+        type: str | None = None,
+        city: str | None = None,
+        description: str | None = None,
+        qty: int | None = None,
+        price: Decimal | None = None,
+        admin_id: uuid.UUID | None = None,
+    ) -> tuple[OptionAdminRow, bool]:
+        """One stock-list row typed in by hand, with the import's rules: '6014-2Z NKE' with
+        brand NKE is bearing 6014-2Z; a new bearing or brand is created; an option with the same
+        bearing, brand, supplier and type is updated (blank fields keep their values).
+        Returns (option, created)."""
+        brand_name = clean_brand_name(brand)
+        if not brand_name:
+            raise InvalidInputError("Brand is required.", code="invalid_brand")
+        number, normalized = clean_bearing_number(strip_brand_suffix(bearing_number, brand_name))
+        type_ = _optional_text(type, "type")
+        city_ = clean_city(city)
+        description_ = _optional_text(description, "description")
+        qty_ = None if qty is None else check_qty(qty)
+        price_ = check_price(price)
+        if supplier_id is not None:
+            await self._get_supplier(supplier_id)
+        now = self.clock()
+
+        brand_row = await self.admin.get_brand_by_name(brand_name)
+        if brand_row is None:
+            brand_row = Brand(
+                id=uuid7(),
+                name=clean_name(brand_name, "Brand"),
+                is_active=True,
+                created_at=now,
+                updated_at=now,
+            )
+            await self.admin.add_brand(brand_row)
+        elif not brand_row.is_active:
+            raise ConflictError(
+                f"Brand '{brand_row.name}' is inactive. Activate it first.", code="brand_inactive"
+            )
+
+        bearing = await self.admin.get_bearing_by_number(normalized)
+        if bearing is None:
+            bearing = Bearing(
+                id=uuid7(),
+                number=number,
+                number_normalized=normalized,
+                description=description_,
+                is_active=True,
+                created_at=now,
+                updated_at=now,
+            )
+            await self.admin.add_bearing(bearing)
+        elif description_ is not None and description_ != bearing.description:
+            bearing.description = description_
+            bearing.updated_at = now
+
+        option = await self.admin.find_option(bearing.id, brand_row.id, supplier_id, type_)
+        created = option is None
+        if option is None:
+            option = BearingOption(
+                id=uuid7(),
+                bearing_id=bearing.id,
+                brand_id=brand_row.id,
+                supplier_id=supplier_id,
+                type=type_,
+                city=city_,
+                is_active=True,
+                created_at=now,
+                updated_at=now,
+            )
+            stock = OptionStock(
+                option_id=option.id,
+                qty=qty_ or 0,
+                price=price_,
+                updated_by=admin_id,
+                updated_at=now,
+            )
+            await self.admin.add_option(option, stock)
+        else:
+            if city_ is not None and city_ != option.city:
+                option.city = city_
+                option.updated_at = now
+                await self.admin.flush_option()
+            if qty_ is not None:
+                await self.admin.set_stock(option.id, qty_, admin_id, now)
+            if price_ is not None:
+                await self.admin.set_price(option.id, price_, admin_id, now)
+        await self.uow.commit()
+        return await self.get_option(option.id), created
 
     async def _get_supplier(self, supplier_id: uuid.UUID) -> Supplier:
         supplier = await self.suppliers.get(supplier_id)

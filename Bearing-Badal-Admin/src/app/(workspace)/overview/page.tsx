@@ -11,34 +11,19 @@ import {
 import { useSession } from "@/components/session";
 import { DataTable, Empty, Feedback, PageTitle, Pill } from "@/components/ui";
 import { date, number, useQuery } from "@/lib/api";
-import type { Bearing, Customer, Page, Quote } from "@/lib/types";
+import { OVERVIEW_PATH } from "@/lib/paths";
+import type { Overview as OverviewData } from "@/lib/types";
 
 export default function Overview() {
   const { user } = useSession();
-  const quotes = useQuery<Page<Quote>>("admin/quotes?limit=6");
-  const requested = useQuery<Page<Quote>>(
-    "admin/quotes?status=requested&limit=1",
-  );
-  const trial = useQuery<Page<Customer>>(
-    "admin/customers?status=trial&limit=4",
-  );
-  const expired = useQuery<Page<Customer>>(
-    "admin/customers?status=trial_expired&limit=4",
-  );
-  const approved = useQuery<Page<Customer>>(
-    "admin/customers?status=approved&limit=1",
-  );
-  const bearings = useQuery<Page<Bearing>>(
-    "admin/bearings?is_active=true&limit=1",
-  );
-  const waiting =
-    trial.data && expired.data
-      ? trial.data.total + expired.data.total
-      : undefined;
+  // Everything on this page comes from one request (GET admin/overview).
+  const overview = useQuery<OverviewData>(OVERVIEW_PATH);
+  const data = overview.data;
+  const waiting = data ? data.trial + data.trial_expired : undefined;
   const stats = [
     {
       text: "New quote requests",
-      value: requested.data?.total,
+      value: data?.new_requests,
       detail: "Ready for your team to review",
       icon: BookOpen,
       href: "/quotes?status=requested",
@@ -46,20 +31,20 @@ export default function Overview() {
     {
       text: "Awaiting approval",
       value: waiting,
-      detail: `${expired.data ? number(expired.data.total) : "—"} accounts past their trial`,
+      detail: `${data ? number(data.trial_expired) : "—"} accounts past their trial`,
       icon: UserCheck,
       href: "/customers?status=trial_expired",
     },
     {
       text: "Approved customers",
-      value: approved.data?.total,
+      value: data?.approved_customers,
       detail: "Permanent customer access",
       icon: Users,
       href: "/customers?status=approved",
     },
     {
       text: "Active bearings",
-      value: bearings.data?.total,
+      value: data?.active_bearings,
       detail: "Available in your catalogue",
       icon: Package,
       href: "/catalog/bearings",
@@ -76,22 +61,7 @@ export default function Overview() {
           Open requests <ArrowUpRight size={16} />
         </Link>
       </PageTitle>
-      <Feedback
-        error={
-          requested.error ||
-          trial.error ||
-          expired.error ||
-          approved.error ||
-          bearings.error
-        }
-        retry={() => {
-          requested.reload();
-          trial.reload();
-          expired.reload();
-          approved.reload();
-          bearings.reload();
-        }}
-      />
+      <Feedback error={overview.error} retry={overview.reload} />
       <div className="stats-grid">
         {stats.map(({ text, value, detail, icon: Icon, href }) => (
           <Link href={href} key={text} className="card stat-card">
@@ -124,14 +94,10 @@ export default function Overview() {
               View all <ArrowUpRight size={12} />
             </Link>
           </div>
-          <Feedback
-            error={quotes.error}
-            loading={quotes.loading}
-            retry={quotes.reload}
-          />
-          {quotes.data && (
+          <Feedback loading={overview.loading} />
+          {data && (
             <DataTable
-              rows={quotes.data.items}
+              rows={data.recent_quotes}
               columns={[
                 {
                   title: "Request",
@@ -174,30 +140,27 @@ export default function Overview() {
               View all <ArrowUpRight size={12} />
             </Link>
           </div>
-          {(trial.loading || expired.loading) && <Feedback loading />}
-          {trial.data &&
-            expired.data &&
-            ([...expired.data.items, ...trial.data.items].slice(0, 5).length ? (
-              [...expired.data.items, ...trial.data.items]
-                .slice(0, 5)
-                .map((customer) => (
-                  <Link
-                    key={customer.id}
-                    href={`/customers?open=${customer.id}`}
-                    className="approval-row"
-                  >
-                    <span className="approval-avatar">
-                      {(customer.company_name || customer.email)
-                        .slice(0, 1)
-                        .toUpperCase()}
-                    </span>
-                    <div>
-                      <strong>{customer.company_name || customer.email}</strong>
-                      <small>{customer.contact_name || customer.email}</small>
-                    </div>
-                    <Pill value={customer.access_status} />
-                  </Link>
-                ))
+          <Feedback loading={overview.loading} />
+          {data &&
+            (data.awaiting_approval.length ? (
+              data.awaiting_approval.map((customer) => (
+                <Link
+                  key={customer.id}
+                  href={`/customers?open=${customer.id}`}
+                  className="approval-row"
+                >
+                  <span className="approval-avatar">
+                    {(customer.company_name || customer.email)
+                      .slice(0, 1)
+                      .toUpperCase()}
+                  </span>
+                  <div>
+                    <strong>{customer.company_name || customer.email}</strong>
+                    <small>{customer.contact_name || customer.email}</small>
+                  </div>
+                  <Pill value={customer.access_status} />
+                </Link>
+              ))
             ) : (
               <Empty
                 title="You're all caught up"

@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     setup_code_ttl_days: int = 7
 
     # Self sign-up: email code, then a trial until an admin approves the account.
-    trial_days: int = 7
+    trial_days: int = 5
     signup_code_ttl_minutes: int = 10
     signup_code_max_attempts: int = 5  # wrong codes before the code stops working
     signup_resend_cooldown_seconds: int = 60
@@ -67,12 +67,17 @@ class Settings(BaseSettings):
     availability_checks_per_option_per_day: int = 10
     availability_checks_per_day: int = 200
 
-    # Email (FR-MAIL-*). Only the fake sender exists until a provider is chosen; the outbox
-    # worker refuses to start with it in prod (it would mark emails sent without sending).
-    email_provider: Literal["fake"] = "fake"
+    # Email (FR-MAIL-*). "fake" logs instead of sending; the outbox worker refuses it in prod
+    # (it would mark emails sent without sending). "smtp" sends through a mailbox (SMTP_*).
+    email_provider: Literal["fake", "smtp"] = "fake"
     email_from: str = "quotes@example.com"
     business_inbox_email: str = ""  # internal quote notifications (FR-MAIL-1)
     email_send_timeout_seconds: float = 30
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_security: Literal["ssl", "starttls", "none"] = "ssl"  # 465: ssl, 587: starttls
+    smtp_username: str = ""
+    smtp_password: SecretStr = SecretStr("")
 
     # Workers
     outbox_poll_interval_seconds: float = 2

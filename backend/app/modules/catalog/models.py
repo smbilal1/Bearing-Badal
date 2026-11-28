@@ -63,7 +63,8 @@ class Bearing(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class BearingOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One variant of a bearing number: brand + supplier + type.
+    """One variant of a bearing number: brand + supplier + type. The supplier is optional
+    (changed 2026-11-25: the stock list has none); it is internal and never shown to customers.
 
     Deliberately has no relationship to OptionStock, so nothing can lazy-load stock from here.
     """
@@ -78,6 +79,8 @@ class BearingOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "supplier_id",
             text("coalesce(type, '')"),
             unique=True,
+            # A missing supplier counts as one value, so re-importing cannot duplicate options.
+            postgresql_nulls_not_distinct=True,
         ),
         Index("ix_bearing_options_city", "city"),
     )
@@ -86,7 +89,7 @@ class BearingOption(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     brand_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("brands.id", ondelete="RESTRICT"), index=True
     )
-    supplier_id: Mapped[uuid.UUID] = mapped_column(
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("suppliers.id", ondelete="RESTRICT"), index=True
     )
     type: Mapped[str | None] = mapped_column(Text)  # e.g. "2RS", "ZZ", "open"

@@ -1,14 +1,22 @@
-"""Admin-audience catalog schemas. The only schemas that carry stock (BR-1)."""
+"""Admin-audience catalog schemas. The only schemas that carry stock and price (BR-1)."""
 
 import uuid
 from datetime import datetime
-from typing import Any
+from decimal import Decimal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
 
 from app.modules.catalog.admin_repository import OptionAdminRow
-from app.modules.catalog.importer import MAX_STOCK_QTY
+from app.modules.catalog.importer import MAX_PRICE, MAX_STOCK_QTY
 from app.modules.catalog.models import Bearing, CatalogImport
+
+# Our selling price per piece: at most 2 decimals; sent to the portal as a plain JSON number.
+Price = Annotated[
+    Decimal,
+    Field(ge=0, le=MAX_PRICE, decimal_places=2, examples=[3950]),
+    PlainSerializer(float, return_type=float, when_used="json"),
+]
 
 # --- Brands ------------------------------------------------------------------------------
 
@@ -78,18 +86,19 @@ class BearingListOut(BaseModel):
 class OptionCreateIn(BaseModel):
     bearing_id: uuid.UUID
     brand_id: uuid.UUID
-    supplier_id: uuid.UUID
+    supplier_id: uuid.UUID | None = None
     type: str | None = Field(default=None, max_length=50, examples=["2RS"])
     supplier_part_no: str | None = Field(default=None, max_length=100)
     city: str | None = Field(default=None, max_length=100, examples=["Lahore"])
     stock: int = Field(default=0, ge=0, le=MAX_STOCK_QTY)
+    price: Price | None = None
 
 
 class OptionUpdateIn(BaseModel):
     """Only the fields sent are changed. Stock has its own endpoint."""
 
     brand_id: uuid.UUID | None = None
-    supplier_id: uuid.UUID | None = None
+    supplier_id: uuid.UUID | None = Field(default=None, description="null removes the supplier")
     type: str | None = Field(default=None, max_length=50)
     supplier_part_no: str | None = Field(default=None, max_length=100)
     city: str | None = Field(default=None, max_length=100, description="null or '' clears it")
@@ -97,14 +106,37 @@ class OptionUpdateIn(BaseModel):
 
     def changes(self) -> dict[str, Any]:
         changes = self.model_dump(exclude_unset=True)
-        for field in ("brand_id", "supplier_id"):
-            if field in changes and changes[field] is None:
-                del changes[field]  # cannot be cleared
+        if "brand_id" in changes and changes["brand_id"] is None:
+            del changes["brand_id"]  # cannot be cleared
         return changes
 
 
 class StockIn(BaseModel):
-    stock: int = Field(ge=0, le=MAX_STOCK_QTY)
+    """Only the fields sent are changed; price null clears it."""
+
+    stock: int | None = Field(default=None, ge=0, le=MAX_STOCK_QTY)
+    price: Price | None = None
+
+    @property
+    def price_sent(self) -> bool:
+        return "price" in self.model_fields_set
+
+
+class CatalogEntryIn(BaseModel):
+    """One stock-list row typed in by hand, like a row of the Excel import: the bearing and a
+    new brand are created when needed, and an existing option with the same bearing, brand,
+    supplier and type is updated instead of duplicated."""
+
+    bearing_number: str = Field(
+        min_length=1, max_length=100, examples=["6014-2Z"], description="'6014-2Z NKE' works too"
+    )
+    brand: str = Field(min_length=1, max_length=200, examples=["NKE"])
+    supplier_id: uuid.UUID | None = None
+    type: str | None = Field(default=None, max_length=50)
+    city: str | None = Field(default=None, max_length=100, examples=["Lahore"])
+    description: str | None = Field(default=None, max_length=500)
+    stock: int | None = Field(default=None, ge=0, le=MAX_STOCK_QTY, examples=[14])
+    price: Price | None = None
 
 
 class NamedOut(BaseModel):
@@ -117,12 +149,13 @@ class BearingOptionAdminOut(BaseModel):
     bearing_id: uuid.UUID
     bearing_number: str
     brand: NamedOut
-    supplier: NamedOut
+    supplier: NamedOut | None
     type: str | None
     supplier_part_no: str | None
     city: str | None
     is_active: bool
     stock: int
+    price: Price | None
     stock_updated_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -135,16 +168,26 @@ class BearingOptionAdminOut(BaseModel):
             bearing_id=option.bearing_id,
             bearing_number=row.bearing_number,
             brand=NamedOut(id=option.brand_id, name=row.brand_name),
-            supplier=NamedOut(id=option.supplier_id, name=row.supplier_name),
+            supplier=(
+                NamedOut(id=option.supplier_id, name=row.supplier_name)
+                if option.supplier_id is not None and row.supplier_name is not None
+                else None
+            ),
             type=option.type,
             supplier_part_no=option.supplier_part_no,
             city=option.city,
             is_active=option.is_active,
             stock=row.qty,
+            price=row.price,
             stock_updated_at=row.stock_updated_at,
             created_at=option.created_at,
             updated_at=option.updated_at,
         )
+
+
+class CatalogEntryOut(BaseModel):
+    option: BearingOptionAdminOut
+    created: bool  # False: an existing option was updated
 
 
 class OptionListOut(BaseModel):
@@ -167,11 +210,13 @@ class BearingDetailAdminOut(BearingAdminOut):
 
 
 class ImportSummaryOut(BaseModel):
+    brands_created: int = 0
     bearings_created: int = 0
     bearings_updated: int = 0
     options_created: int = 0
     options_updated: int = 0
     stock_updated: int = 0
+    prices_updated: int = 0
     unchanged: int = 0
 
 

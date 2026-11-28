@@ -27,6 +27,9 @@ tzdata>=2024.1
 # Outbound HTTP (email provider, WhatsApp Cloud API)
 httpx>=0.28,<1.0
 
+# Email over SMTP (EMAIL_PROVIDER=smtp)
+aiosmtplib>=4.0,<5.0
+
 # Catalog import (CSV is stdlib; Excel needs openpyxl)
 openpyxl>=3.1,<4.0
 

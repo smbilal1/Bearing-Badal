@@ -77,10 +77,10 @@ class QuoteAdminOut(BaseModel):
     customer_company: str | None
     customer_email: str
     option_id: uuid.UUID
-    supplier_id: uuid.UUID
+    supplier_id: uuid.UUID | None  # None: the option had no supplier
     bearing_number: str
     brand: str
-    supplier: str
+    supplier: str | None
     type: str | None
     quantity: int
     is_backorder: bool  # an order request: not in stock, the customer asked us to order it

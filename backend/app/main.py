@@ -1,5 +1,6 @@
 """App factory. Run with: uvicorn app.main:create_app --factory"""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,8 +13,8 @@ from app.api.middleware import RequestIdMiddleware
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
-from app.db.engine import create_engine, wait_for_db
-from app.db.session import create_sessionmaker
+from app.db.engine import create_engine, wait_for_db, warm_pool
+from app.db.session import create_read_sessionmaker, create_sessionmaker
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,14 +31,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.engine = engine
         app.state.sessionmaker = create_sessionmaker(engine)
-        await wait_for_db(
+        app.state.read_sessionmaker = create_read_sessionmaker(engine)
+        ready = await wait_for_db(
             engine,
             retries=settings.db_connect_retries,
             timeout_seconds=settings.db_connect_timeout_seconds,
         )
+        # Open a few more connections in the background; startup does not wait for them.
+        warming = (
+            asyncio.create_task(warm_pool(engine, min(4, settings.db_pool_size))) if ready else None
+        )
         try:
             yield
         finally:
+            if warming is not None and not warming.done():
+                warming.cancel()
             await engine.dispose()
 
     docs_enabled = not settings.is_prod  # NFR-B7: OpenAPI docs outside prod only

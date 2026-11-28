@@ -3,6 +3,7 @@
 - Preview parses and validates the file and stores its rows, with no catalog changes.
 - Apply re-validates the stored rows against the catalog as it is now, then writes everything in
   one transaction and keeps a snapshot of the values it replaced.
+- Brands named in the file that do not exist yet are created by apply (and removed by revert).
 - Revert restores that snapshot and deletes the rows the import created, so re-importing the
   same file afterwards behaves like the first time. If something references those rows by
   then (from B4: a quote), they are deactivated instead. Only the most recent applied import
@@ -15,6 +16,7 @@ Apply and revert take a transaction-scoped advisory lock, so imports never inter
 import asyncio
 import uuid
 from collections.abc import Callable, Sequence
+from decimal import Decimal
 
 from uuid_utils.compat import uuid7
 
@@ -31,6 +33,7 @@ from app.modules.catalog.importer import (
     RowError,
     ValidRow,
     name_index,
+    new_brand_refs,
     parse_catalog_file,
     plan_import,
     validate_rows,
@@ -100,6 +103,7 @@ class CatalogImportService:
             return record
 
         now = self.clock()
+        await self.admin.insert_brands([(b.id, b.name) for b in plan.new_brands], now)
         await self.admin.insert_bearings(plan.new_bearings, now)
         await self.admin.update_bearing_descriptions(
             [(c.id, c.description) for c in plan.bearing_changes], now
@@ -110,6 +114,9 @@ class CatalogImportService:
         )
         # updated_by stays null for imports (DATABASE.md §3.2).
         await self.admin.upsert_stock([(c.option_id, c.qty) for c in plan.stock_changes], None, now)
+        await self.admin.upsert_prices(
+            [(c.option_id, c.price) for c in plan.price_changes], None, now
+        )
         record.status = "applied"
         record.applied_at = now
         record.snapshot = plan.snapshot()
@@ -136,6 +143,8 @@ class CatalogImportService:
         if not await self.admin.delete_created_rows(created_options, created_bearings):
             await self.admin.deactivate_options(created_options, now)
             await self.admin.deactivate_bearings(created_bearings, now)
+        # Brands the import created go too, unless something uses them by now.
+        await self.admin.delete_unused_brands(_ids(snapshot.get("created_brand_ids", [])))
         await self.admin.update_bearing_descriptions(
             [(uuid.UUID(b["id"]), b["description"]) for b in snapshot.get("bearings", [])], now
         )
@@ -159,6 +168,15 @@ class CatalogImportService:
         )
         await self.admin.upsert_stock(
             [(uuid.UUID(s["option_id"]), s["qty"] or 0) for s in snapshot.get("stock", [])],
+            None,
+            now,
+        )
+        # Imports applied before prices existed (2026-11-25) have no "prices": nothing to undo.
+        await self.admin.upsert_prices(
+            [
+                (uuid.UUID(c["option_id"]), None if c["price"] is None else Decimal(c["price"]))
+                for c in snapshot.get("prices", [])
+            ],
             None,
             now,
         )
@@ -192,6 +210,8 @@ class CatalogImportService:
         brands = name_index(
             [NamedRef(b.id, b.name, b.is_active) for b in await self.admin.list_brands_all()]
         )
+        new_brands = new_brand_refs(raw_rows, brands, self.new_id)
+        brands = {**brands, **name_index(new_brands)}
         suppliers = name_index(
             [NamedRef(s.id, s.name, s.is_active) for s in await self.suppliers.list_all()]
         )
@@ -199,6 +219,8 @@ class CatalogImportService:
         bearings = await self.admin.bearing_states([r.number_normalized for r in valid])
         options = await self.admin.option_states([b.id for b in bearings.values()])
         plan = plan_import(valid, bearings, options, self.new_id)
+        used_brands = {row.brand_id for row in valid}
+        plan.new_brands = [b for b in new_brands if b.id in used_brands]
         return valid, errors, plan
 
 

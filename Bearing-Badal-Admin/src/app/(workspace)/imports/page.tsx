@@ -72,6 +72,19 @@ export default function Imports() {
         <Button
           variant="secondary"
           onClick={() =>
+            downloadCsv("stock-list-template.csv", [
+              ["Item", "Brand", "Quantity", "Price"],
+              ["6014-2Z NKE", "NKE", 14, 4000],
+              ["NU208ECJ SKF", "SKF", 1, ""],
+            ])
+          }
+        >
+          <Download size={15} />
+          Stock list template
+        </Button>
+        <Button
+          variant="secondary"
+          onClick={() =>
             downloadCsv("catalogue-template.csv", [
               [
                 "bearing_number",
@@ -82,24 +95,26 @@ export default function Imports() {
                 "supplier_part_no",
                 "description",
                 "stock",
+                "price",
                 "active",
               ],
               [
                 "6205",
                 "SKF",
-                "Your supplier",
+                "",
                 "2RS",
                 "Lahore",
                 "",
                 "Deep groove ball bearing",
                 25,
+                3950,
                 "yes",
               ],
             ])
           }
         >
           <Download size={15} />
-          CSV template
+          Full template
         </Button>
       </PageTitle>
       <section className="card">
@@ -122,9 +137,13 @@ export default function Imports() {
             />
           </label>
           <p className="muted" style={{ marginTop: 14, fontSize: 11 }}>
-            Bearing number, brand and supplier are required. Create brands and
-            suppliers first. Matching bearing + brand + supplier + type rows
-            update existing options. Blank values retain existing information.
+            Your stock list (Item, Brand, Quantity, Price) uploads as it is:
+            &ldquo;6014-2Z NKE&rdquo; is saved as bearing 6014-2Z of brand NKE.
+            Bearing number (or Item) and brand are required; new brands are
+            created for you. Supplier is optional but must already exist when
+            given. Rows with the same bearing + brand + supplier + type update
+            the existing entry. Blank values keep existing information. Prices
+            are visible only to your team, never to customers.
           </p>
           {error && (
             <p role="alert" className="form-error">

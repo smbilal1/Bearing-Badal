@@ -87,7 +87,7 @@ A single stack shared between admin panel and public website is preferred; the p
 | ID | Rule |
 |---|---|
 | BR-1 | Customers **never** see a stock quantity: not in any API response, error message, log exposed to clients, WhatsApp message or app screen. Only `available: true/false` for a requested quantity. |
-| BR-2 | Only active customers who are admin-approved, or within their sign-up trial, can use the app or WhatsApp bot. *Changed 2026-10-25: self sign-up with a 7-day trial (FR-AUTH-9); previously no public sign-up.* |
+| BR-2 | Only active customers who are admin-approved, or within their sign-up trial, can use the app or WhatsApp bot. *Changed 2026-10-25: self sign-up with a 5-day trial (FR-AUTH-9; 7 days until 2026-11-25); previously no public sign-up.* |
 | BR-3 | Every quote request is emailed to **us** (the business inbox) automatically, with the customer's chosen reply channel. *Changed 2026-10-25: suppliers are no longer emailed; we contact them ourselves.* |
 | BR-4 | The WhatsApp bot offers fixed choices only; unrecognised input → short help + menu, never a guess. |
 | BR-5 | A customer sees only **their own** quote requests. |
@@ -108,7 +108,7 @@ A single stack shared between admin panel and public website is preferred; the p
 | FR-AUTH-6 | Passwords/access codes stored hashed (argon2/bcrypt), never retrievable. | M |
 | FR-AUTH-7 | Admin accounts are separate from customer accounts, with their own login; role-based access (`admin`, optionally `staff` with fewer rights). | M |
 | FR-AUTH-8 | Login method per **Q1** (§10). Design the auth layer so the credential scheme can change without touching the rest of the API. | M |
-| FR-AUTH-9 | **Self sign-up** (added 2026-10-25): email, phone number and password; a one-time code is emailed and the account is created once the code is verified. Each new account gets a **7-day trial** with full access; an admin approves it during or after the trial, and an unapproved account is blocked once the trial ends. The email should be a company email, but this is not checked yet (later). The phone number is contact info now and may be used for phone OTP later. | M |
+| FR-AUTH-9 | **Self sign-up** (added 2026-10-25): email, phone number and password; a one-time code is emailed and the account is created once the code is verified. Each new account gets a **5-day trial** (changed 2026-11-25; previously 7) with full access; an admin approves it during or after the trial, and an unapproved account is blocked once the trial ends. The email should be a company email, but this is not checked yet (later). The phone number is contact info now and may be used for phone OTP later. | M |
 
 ### 5.2 Catalog Search & Browse
 
@@ -172,9 +172,9 @@ Delivered as a web admin panel in `frontend/` (assumption — confirm).
 
 | ID | Requirement | Pri |
 |---|---|---|
-| FR-ADM-1 | Catalog CRUD: bearings, options, brands, suppliers, **stock quantity** (only place stock is visible/editable). | M |
+| FR-ADM-1 | Catalog CRUD: bearings, options, brands, suppliers, **stock quantity** and **price** (only place stock and price are visible/editable). A one-row data entry form (bearing number, brand, optional supplier, city, stock, price) works like a row of the import. *Price and the form added 2026-11-25.* | M |
 | FR-ADM-2 | Bulk import/update of catalog and stock from CSV/Excel with validation preview and error report. | M |
-| FR-ADM-3 | Supplier records include one or more notification email addresses; every option links to exactly one supplier. | M |
+| FR-ADM-3 | Supplier records include one or more contact email addresses; an option links to at most one supplier. *Changed 2026-11-25: the supplier is optional (the stock list has none).* | M |
 | FR-ADM-4 | Customer management: create, edit, activate/deactivate, reset credential, set WhatsApp number. | M |
 | FR-ADM-5 | Quote requests: list, filter (status, customer, supplier, date, channel), search, view detail, change status. | M |
 | FR-ADM-6 | Audit log of admin actions (who changed stock, status, access, when). | S |
@@ -236,9 +236,9 @@ Raised by this review (not in source):
 |---|---|
 | Q4 | Admin interface: web panel in `frontend/` (assumed), or something simpler first (e.g. CSV import + DB-backed admin)? |
 | Q5 | Can one customer company have multiple users/phone numbers? (affects "own requests" scope) |
-| Q6 | Is there one supplier per bearing option (assumed) or can an option have several suppliers? |
+| Q6 | Is there one supplier per bearing option (assumed) or can an option have several suppliers? **Resolved 2026-11-25:** at most one, and it may be empty. |
 | Q7 | Stock source: manually maintained, CSV upload, or sync from an existing inventory/ERP system? Freshness requirement? |
-| Q8 | Do customers see prices anywhere? (Source says quotes only — assumed **no prices** in v1.) |
+| Q8 | Do customers see prices anywhere? (Source says quotes only — assumed **no prices** in v1.) **Resolved 2026-11-25:** each option has a price for our team (admin portal and import); customers never see it. |
 | Q9 | Language(s) for app and WhatsApp (English only? Urdu?). |
 | Q10 | WhatsApp: existing number to migrate, or a new number? Meta Business verification status? Approved message templates needed. |
 | Q11 | Quote status "Quoted": is the quote communicated outside the system (phone/email) with admin just updating status, or should admin attach a price/PDF? (Assumed outside the system.) |

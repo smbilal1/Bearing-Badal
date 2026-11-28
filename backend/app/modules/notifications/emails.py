@@ -25,7 +25,7 @@ class QuoteEmailContext:
     bearing_number: str
     brand: str
     type: str | None
-    supplier: str
+    supplier: str | None
     customer_company: str | None  # optional for signed-up customers
     customer_email: str
     customer_contact: str | None
@@ -56,19 +56,117 @@ def _request_type(ctx: QuoteEmailContext) -> str:
     return "Order request" if ctx.is_backorder else "Quote request"
 
 
-def _bodies(intro: str, rows: list[tuple[str, str]], outro: str | None) -> tuple[str, str]:
-    width = max(len(label) for label, _ in rows)
-    text_lines = [intro, ""] + [f"{label.ljust(width)}  {value}" for label, value in rows]
-    html_rows = "".join(
-        f"<tr><th align='left' style='padding:2px 12px 2px 0'>{escape(label)}</th>"
-        f"<td>{escape(value)}</td></tr>"
-        for label, value in rows
+# Email HTML: table layout with inline styles, which is what Gmail/Outlook render reliably.
+# Colours follow the customer app (Bearing-Badal-App/src/theme/tokens.ts).
+BRAND_NAME = "Bearing Badal"
+_PAGE_BG = "#F5F4F1"
+_CARD_BG = "#FFFFFF"
+_INK = "#25282F"
+_MUTED = "#757982"
+_BORDER = "#E5E5E3"
+_PRIMARY = "#2557D6"
+_PRIMARY_SOFT = "#EEF2FC"
+_FONT = "-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif"
+
+
+def _detail_rows_html(rows: list[tuple[str, str]]) -> str:
+    cells = []
+    for index, (label, value) in enumerate(rows):
+        border = "" if index == len(rows) - 1 else f"border-bottom:1px solid {_BORDER};"
+        cells.append(
+            f"<tr>"
+            f"<td style='padding:10px 16px 10px 0;{border}color:{_MUTED};font-size:14px;"
+            f"white-space:nowrap;vertical-align:top'>{escape(label)}</td>"
+            f"<td style='padding:10px 0;{border}color:{_INK};font-size:14px;"
+            f"font-weight:600;word-break:break-word'>{escape(value)}</td>"
+            f"</tr>"
+        )
+    return (
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+        f"style='border-collapse:collapse;margin:8px 0 0'>{''.join(cells)}</table>"
     )
-    html = f"<p>{escape(intro)}</p><table>{html_rows}</table>"
+
+
+def _layout(
+    *,
+    title: str,
+    preheader: str,
+    intro: str,
+    rows: list[tuple[str, str]],
+    outro: str | None,
+    badge: str | None = None,
+    code: str | None = None,
+    code_note: str | None = None,
+) -> str:
+    """The full HTML document: brand header, white card, optional badge and large code box,
+    the detail rows, and a footer. Every value is escaped here."""
+    badge_html = (
+        f"<div style='display:inline-block;background:{_PRIMARY_SOFT};color:{_PRIMARY};"
+        f"font-size:12px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;"
+        f"padding:4px 10px;border-radius:999px;margin:0 0 12px'>{escape(badge)}</div>"
+        if badge
+        else ""
+    )
+    code_html = ""
+    if code:
+        note = (
+            f"<div style='color:{_MUTED};font-size:13px;margin-top:8px'>{escape(code_note)}</div>"
+            if code_note
+            else ""
+        )
+        code_html = (
+            f"<div style='background:{_PRIMARY_SOFT};border-radius:12px;padding:20px;"
+            f"text-align:center;margin:20px 0 8px'>"
+            f"<div style='font-family:Consolas,Menlo,monospace;font-size:34px;font-weight:700;"
+            f"letter-spacing:10px;color:{_PRIMARY};padding-left:10px'>{escape(code)}</div>"
+            f"{note}</div>"
+        )
+    rows_html = _detail_rows_html(rows) if rows else ""
+    outro_html = (
+        f"<p style='margin:24px 0 0;color:{_MUTED};font-size:13px;line-height:1.5'>"
+        f"{escape(outro)}</p>"
+        if outro
+        else ""
+    )
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{escape(title)}</title></head>"
+        f"<body style='margin:0;padding:0;background:{_PAGE_BG};font-family:{_FONT}'>"
+        # Preheader: the grey preview line next to the subject in the inbox list.
+        f"<div style='display:none;max-height:0;overflow:hidden;opacity:0'>"
+        f"{escape(preheader)}</div>"
+        f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+        f"style='background:{_PAGE_BG};font-family:{_FONT}'><tr><td align='center' "
+        f"style='padding:32px 16px'>"
+        f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+        f"style='max-width:560px'>"
+        f"<tr><td style='padding:0 4px 16px;font-size:20px;font-weight:700;color:{_PRIMARY}'>"
+        f"{BRAND_NAME}</td></tr>"
+        f"<tr><td style='background:{_CARD_BG};border:1px solid {_BORDER};border-radius:16px;"
+        f"padding:32px 28px;font-family:{_FONT}'>"
+        f"{badge_html}"
+        f"<h1 style='margin:0 0 12px;font-size:22px;line-height:1.3;color:{_INK}'>"
+        f"{escape(title)}</h1>"
+        f"<p style='margin:0;color:{_INK};font-size:15px;line-height:1.6'>{escape(intro)}</p>"
+        f"{code_html}{rows_html}{outro_html}"
+        f"</td></tr>"
+        f"<tr><td style='padding:16px 4px 0;color:{_MUTED};font-size:12px;line-height:1.5;"
+        f"text-align:center'>{BRAND_NAME} · This is an automated message, please do not reply "
+        f"to it.</td></tr>"
+        f"</table></td></tr></table></body></html>"
+    )
+
+
+def _text_body(intro: str, rows: list[tuple[str, str]], outro: str | None) -> str:
+    lines = [intro]
+    if rows:
+        width = max(len(label) for label, _ in rows)
+        lines += [""] + [f"{label.ljust(width)}  {value}" for label, value in rows]
     if outro:
-        text_lines += ["", outro]
-        html += f"<p>{escape(outro)}</p>"
-    return "\n".join(text_lines) + "\n", html
+        lines += ["", outro]
+    lines += ["", f"-- {BRAND_NAME}"]
+    return "\n".join(lines) + "\n"
 
 
 def _payload(
@@ -100,7 +198,7 @@ def quote_internal_email(ctx: QuoteEmailContext, *, to: list[str], timezone: str
         ("Type", ctx.type or "-"),
         ("Quantity", str(ctx.quantity)),
         ("City", ctx.city or "-"),
-        ("Supplier", ctx.supplier),
+        ("Supplier", ctx.supplier or "-"),
         ("Availability", "Not in stock" if ctx.is_backorder else "In stock"),
         ("Requested from", CHANNEL_LABELS.get(ctx.channel, ctx.channel)),
         ("Requested at", _local_time(ctx.created_at, timezone)),
@@ -114,7 +212,17 @@ def quote_internal_email(ctx: QuoteEmailContext, *, to: list[str], timezone: str
         )
     else:
         intro = "A customer requested a quotation for a bearing that is in stock."
-    body_text, body_html = _bodies(intro, rows, f"Please reply to the customer by {reply}.")
+    outro = f"Please reply to the customer by {reply}."
+    title = f"{_request_type(ctx)} {ctx.reference}"
+    body_text = _text_body(intro, rows, outro)
+    body_html = _layout(
+        title=title,
+        preheader=f"{ctx.bearing_number} x {ctx.quantity}, {_customer(ctx)}",
+        intro=intro,
+        rows=rows,
+        outro=outro,
+        badge=_request_type(ctx),
+    )
     return _payload(
         to=to,
         cc=[],
@@ -130,10 +238,26 @@ def quote_internal_email(ctx: QuoteEmailContext, *, to: list[str], timezone: str
 def signup_code_email(*, to: str, code: str, valid_minutes: int) -> dict[str, Any]:
     """The sign-up verification code. The code is in the subject so it shows in the inbox
     preview (and in the fake sender's log during development)."""
-    body_text, body_html = _bodies(
-        "Use this code to verify your email address and finish creating your account.",
+    intro = (
+        "Enter this code in the app to verify your email address and finish creating your account."
+    )
+    outro = (
+        "If you did not try to create an account, you can ignore this email. "
+        "Never share this code with anyone."
+    )
+    body_text = _text_body(
+        intro,
         [("Verification code", code), ("Valid for", f"{valid_minutes} minutes")],
-        "If you did not try to create an account, you can ignore this email.",
+        outro,
+    )
+    body_html = _layout(
+        title="Verify your email",
+        preheader=f"Your code is {code}. It is valid for {valid_minutes} minutes.",
+        intro=intro,
+        rows=[],
+        outro=outro,
+        code=code,
+        code_note=f"Valid for {valid_minutes} minutes",
     )
     return _payload(
         to=[to],

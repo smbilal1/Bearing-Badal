@@ -78,7 +78,25 @@ async function request<T>(
   return (await response.json()) as T;
 }
 
+// Browsers have no OS secure storage. Development web builds keep the session in this tab's
+// sessionStorage (cleared when the tab closes) so the app can be tested in a browser.
+// Release web builds still refuse to store a session; phones always use SecureStore.
+const devWebStorage: Storage | null =
+  Platform.OS === "web" && __DEV__ && typeof sessionStorage !== "undefined"
+    ? sessionStorage
+    : null;
+
 async function readSession() {
+  if (devWebStorage) {
+    const value = devWebStorage.getItem(TOKEN_KEY);
+    if (!value) return null;
+    try {
+      return JSON.parse(value) as TokenPair;
+    } catch {
+      devWebStorage.removeItem(TOKEN_KEY);
+      return null;
+    }
+  }
   if (Platform.OS === "web" || !(await SecureStore.isAvailableAsync())) {
     return null;
   }
@@ -93,6 +111,10 @@ async function readSession() {
 }
 
 async function writeSession(tokens: TokenPair) {
+  if (devWebStorage) {
+    devWebStorage.setItem(TOKEN_KEY, JSON.stringify(tokens));
+    return;
+  }
   if (Platform.OS === "web" || !(await SecureStore.isAvailableAsync())) {
     throw new ApiError(
       "secure_storage_unavailable",
@@ -104,6 +126,10 @@ async function writeSession(tokens: TokenPair) {
 }
 
 async function deleteSession() {
+  if (devWebStorage) {
+    devWebStorage.removeItem(TOKEN_KEY);
+    return;
+  }
   if (Platform.OS !== "web" && (await SecureStore.isAvailableAsync())) {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
   }

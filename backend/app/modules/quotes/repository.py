@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.like import contains_pattern
+from app.db.paging import fetch_page
 from app.modules.customers.models import Customer
 from app.modules.quotes.models import QuoteRequest, QuoteStatusHistory
 
@@ -150,18 +151,15 @@ class QuoteRepository:
         base = select(QuoteRequest, Customer.company_name, Customer.email).join(
             Customer, Customer.id == QuoteRequest.customer_id
         )
-        total = (
-            await self.session.execute(
-                select(func.count()).select_from(base.where(*conditions).subquery())
-            )
-        ).scalar_one()
-        stmt = (
-            base.where(*conditions)
-            .order_by(QuoteRequest.created_at.desc(), QuoteRequest.id.desc())
-            .offset(offset)
-            .limit(limit)
+        rows, total = await fetch_page(
+            self.session,
+            base.where(*conditions).order_by(
+                QuoteRequest.created_at.desc(), QuoteRequest.id.desc()
+            ),
+            select(func.count()).select_from(base.where(*conditions).subquery()),
+            offset=offset,
+            limit=limit,
         )
-        rows = (await self.session.execute(stmt)).all()
         return [QuoteAdminRow(q, company, email) for q, company, email in rows], total
 
     async def history(self, quote_id: uuid.UUID) -> list[QuoteStatusHistory]:

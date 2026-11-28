@@ -5,15 +5,20 @@ executes the plan. Parsing is CPU-bound, so the service runs it in a thread.
 
 File format: one header row, then one row per bearing option.
 
-    bearing_number, brand, supplier   required; brand and supplier must already exist
+    bearing_number (or item), brand   required. A brand that does not exist yet is created.
+                                      "6014-2Z NKE" with brand NKE is stored as "6014-2Z":
+                                      the stock list writes the brand after the number.
+    supplier                          optional; when given it must already exist
     type                              part of the option's identity, e.g. 2RS, ZZ, open
     supplier_part_no, description     optional; blank keeps the current value
     city                              optional, e.g. Lahore; blank keeps the current value
-    stock                             whole number >= 0; blank keeps the current value
+    stock (or quantity)               whole number >= 0; blank keeps the current value
+    price                             number >= 0, admin-only; blank keeps the current value
     active                            yes/no; blank keeps the current value (new rows: yes)
 
-An option is identified by (bearing number, brand, supplier, type): a matching option is
-updated, otherwise it is created, and a new bearing number creates the bearing.
+An option is identified by (bearing number, brand, supplier, type), where no supplier is a
+value of its own: a matching option is updated, otherwise it is created, and a new bearing
+number creates the bearing.
 """
 
 import csv
@@ -23,6 +28,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from openpyxl import load_workbook
@@ -37,9 +43,11 @@ MAX_REPORTED_ERRORS = 1000
 # update_options: leave the option's city as it is (reverting imports from before cities).
 KEEP_CITY = "\x00keep-city"
 
-REQUIRED_COLUMNS = ("bearing_number", "brand", "supplier")
+MAX_PRICE = Decimal("9999999999.99")  # numeric(12, 2)
+MAX_BRAND_NAME = 200
+REQUIRED_COLUMNS = ("bearing_number", "brand")
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
-    "bearing_number": ("bearing_number", "bearing_no", "number", "bearing"),
+    "bearing_number": ("bearing_number", "bearing_no", "number", "bearing", "item"),
     "brand": ("brand",),
     "supplier": ("supplier",),
     "type": ("type",),
@@ -47,6 +55,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "city": ("city", "location"),
     "stock": ("stock", "qty", "quantity"),
     "description": ("description",),
+    "price": ("price", "unit_price", "rate"),
     "active": ("active", "is_active"),
 }
 _HEADER_TO_COLUMN = {alias: col for col, aliases in COLUMN_ALIASES.items() for alias in aliases}
@@ -216,7 +225,8 @@ class RowError:
         return {"line": self.line, "column": self.column, "message": self.message}
 
 
-type OptionKey = tuple[str, uuid.UUID, uuid.UUID, str]  # (number_normalized, brand, supplier, type)
+# (number_normalized, brand, supplier, type); supplier None: the option has no supplier.
+type OptionKey = tuple[str, uuid.UUID, uuid.UUID | None, str]
 
 
 @dataclass(frozen=True)
@@ -225,13 +235,14 @@ class ValidRow:
     number: str
     number_normalized: str
     brand_id: uuid.UUID
-    supplier_id: uuid.UUID
+    supplier_id: uuid.UUID | None
     type: str | None
     supplier_part_no: str | None
     city: str | None
     description: str | None
     qty: int | None
     is_active: bool | None
+    price: Decimal | None = None
 
     @property
     def key(self) -> OptionKey:
@@ -241,6 +252,35 @@ class ValidRow:
 def name_index(refs: Sequence[NamedRef]) -> dict[str, NamedRef]:
     """Case-insensitive, like the citext name columns."""
     return {ref.name.lower(): ref for ref in refs}
+
+
+def clean_brand_name(value: str) -> str:
+    return " ".join(value.split())
+
+
+def new_brand_refs(
+    rows: Sequence[RawRow], brands: Mapping[str, NamedRef], new_id: Callable[[], uuid.UUID]
+) -> list[NamedRef]:
+    """Brands named in the file that do not exist yet, in file order, one per name. The import
+    creates them; add them to the index before validate_rows."""
+    created: dict[str, NamedRef] = {}
+    for row in rows:
+        name = clean_brand_name(row.values.get("brand", ""))
+        key = name.lower()
+        if not name or len(name) > MAX_BRAND_NAME or key in brands or key in created:
+            continue
+        created[key] = NamedRef(new_id(), name, True)
+    return list(created.values())
+
+
+def strip_brand_suffix(number: str, brand: str) -> str:
+    """'6014-2Z NKE' with brand 'NKE' -> '6014-2Z'. Only a whole last word equal to the brand
+    (ignoring case) is removed, and never the whole number."""
+    head, _, last = number.rpartition(" ")
+    brand = clean_brand_name(brand)
+    if head.strip() and brand and last.lower() == brand.lower():
+        return head.strip()
+    return number
 
 
 def validate_rows(
@@ -269,7 +309,7 @@ def validate_rows(
             if len(values.get(column, "")) > limit:
                 error(column, f"Longer than {limit} characters.")
 
-        number = values.get("bearing_number", "")
+        number = strip_brand_suffix(values.get("bearing_number", ""), values.get("brand", ""))
         number_normalized = normalize_bearing_number(number)
         if not number:
             error("bearing_number", "Bearing number is required.")
@@ -277,11 +317,17 @@ def validate_rows(
             error("bearing_number", "Bearing number must contain letters or digits.")
 
         brand = _resolve(values.get("brand", ""), brands, "brand", "Brand", error)
-        supplier = _resolve(values.get("supplier", ""), suppliers, "supplier", "Supplier", error)
+        supplier_name = values.get("supplier", "")
+        supplier = (
+            _resolve(supplier_name, suppliers, "supplier", "Supplier", error)
+            if supplier_name
+            else None
+        )
         qty = _parse_qty(values.get("stock", ""), error)
+        price = _parse_price(values.get("price", ""), error)
         is_active = _parse_active(values.get("active", ""), error)
 
-        if row_errors or brand is None or supplier is None:
+        if row_errors or brand is None or (supplier_name and supplier is None):
             errors.extend(row_errors)
             continue
         parsed = ValidRow(
@@ -289,13 +335,14 @@ def validate_rows(
             number=number,
             number_normalized=number_normalized,
             brand_id=brand.id,
-            supplier_id=supplier.id,
+            supplier_id=supplier.id if supplier else None,
             type=values.get("type") or None,
             supplier_part_no=values.get("supplier_part_no") or None,
             city=normalize_city(values.get("city")),
             description=values.get("description") or None,
             qty=qty,
             is_active=is_active,
+            price=price,
         )
         first_line = first_line_for_key.setdefault(parsed.key, row.line)
         if first_line != row.line:
@@ -344,6 +391,23 @@ def _parse_qty(text: str, error: Callable[[str | None, str], None]) -> int | Non
     return qty
 
 
+def _parse_price(text: str, error: Callable[[str | None, str], None]) -> Decimal | None:
+    if not text:
+        return None
+    try:
+        price: Decimal | None = Decimal(text.replace(",", ""))
+    except InvalidOperation:
+        price = None
+    if price is None or not price.is_finite() or price < 0:
+        error("price", "Price must be a number, 0 or more.")
+        return None
+    price = price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if price > MAX_PRICE:
+        error("price", f"Price must be at most {MAX_PRICE}.")
+        return None
+    return price
+
+
 def _parse_active(text: str, error: Callable[[str | None, str], None]) -> bool | None:
     if not text:
         return None
@@ -372,11 +436,11 @@ class OptionState:
     is_active: bool
     qty: int | None  # None: no option_stock row
     city: str | None = None
+    price: Decimal | None = None
 
 
-type ExistingOptionKey = tuple[
-    uuid.UUID, uuid.UUID, uuid.UUID, str
-]  # (bearing, brand, supplier, type)
+# (bearing, brand, supplier, type); supplier None: the option has no supplier.
+type ExistingOptionKey = tuple[uuid.UUID, uuid.UUID, uuid.UUID | None, str]
 
 
 @dataclass(frozen=True)
@@ -404,6 +468,13 @@ class StockChange:
     old_qty: int | None  # None: there was no option_stock row
 
 
+@dataclass(frozen=True)
+class PriceChange:
+    option_id: uuid.UUID
+    price: Decimal
+    old_price: Decimal | None
+
+
 @dataclass
 class ImportPlan:
     new_bearings: list[dict[str, Any]] = field(default_factory=list)
@@ -411,21 +482,26 @@ class ImportPlan:
     new_options: list[dict[str, Any]] = field(default_factory=list)
     option_changes: list[OptionChange] = field(default_factory=list)
     stock_changes: list[StockChange] = field(default_factory=list)
+    price_changes: list[PriceChange] = field(default_factory=list)
+    new_brands: list[NamedRef] = field(default_factory=list)
     unchanged: int = 0
 
     def summary(self) -> dict[str, int]:
         return {
+            "brands_created": len(self.new_brands),
             "bearings_created": len(self.new_bearings),
             "bearings_updated": len(self.bearing_changes),
             "options_created": len(self.new_options),
             "options_updated": len(self.option_changes),
             "stock_updated": len(self._existing_stock_changes()),
+            "prices_updated": len(self._existing_price_changes()),
             "unchanged": self.unchanged,
         }
 
     def snapshot(self) -> dict[str, Any]:
         """What revert needs: the rows this plan created, and the values it replaced."""
         return {
+            "created_brand_ids": [str(b.id) for b in self.new_brands],
             "created_bearing_ids": [str(b["id"]) for b in self.new_bearings],
             "created_option_ids": [str(o["id"]) for o in self.new_options],
             "bearings": [
@@ -444,12 +520,23 @@ class ImportPlan:
                 {"option_id": str(c.option_id), "qty": c.old_qty}
                 for c in self._existing_stock_changes()
             ],
+            "prices": [
+                {
+                    "option_id": str(c.option_id),
+                    "price": None if c.old_price is None else str(c.old_price),
+                }
+                for c in self._existing_price_changes()
+            ],
         }
 
     def _existing_stock_changes(self) -> list[StockChange]:
         """Stock changes of options that existed before this import."""
         new_ids = {o["id"] for o in self.new_options}
         return [c for c in self.stock_changes if c.option_id not in new_ids]
+
+    def _existing_price_changes(self) -> list[PriceChange]:
+        new_ids = {o["id"] for o in self.new_options}
+        return [c for c in self.price_changes if c.option_id not in new_ids]
 
 
 def plan_import(
@@ -503,6 +590,8 @@ def plan_import(
                 }
             )
             plan.stock_changes.append(StockChange(option_id, row.qty or 0, None))
+            if row.price is not None:
+                plan.price_changes.append(PriceChange(option_id, row.price, None))
             continue
 
         changed = False
@@ -524,6 +613,9 @@ def plan_import(
             changed = True
         if row.qty is not None and row.qty != option.qty:
             plan.stock_changes.append(StockChange(option.id, row.qty, option.qty))
+            changed = True
+        if row.price is not None and row.price != option.price:
+            plan.price_changes.append(PriceChange(option.id, row.price, option.price))
             changed = True
         if not changed:
             plan.unchanged += 1

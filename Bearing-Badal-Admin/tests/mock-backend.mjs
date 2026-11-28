@@ -175,6 +175,8 @@ export async function mockBackend(port) {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(status === 204 ? undefined : JSON.stringify(body));
     };
+    // A little latency, like a real network, so cached pages are distinguishable.
+    if (state.delayMs) await new Promise((r) => setTimeout(r, state.delayMs));
     let raw = "";
     for await (const chunk of req) raw += chunk.toString();
     let body = {};
@@ -242,6 +244,19 @@ export async function mockBackend(port) {
         403,
       );
     if (method !== "GET") state.mutations.push({ path, method, body });
+    if (path === "overview") {
+      const status = (s) => customers.filter((c) => c.access_status === s);
+      state.overviewCalls = (state.overviewCalls ?? 0) + 1;
+      return reply({
+        new_requests: quotes.filter((q) => q.status === "requested").length,
+        trial: status("trial").length,
+        trial_expired: status("trial_expired").length,
+        approved_customers: status("approved").length,
+        active_bearings: bearings.filter((b) => b.is_active).length,
+        recent_quotes: quotes.slice(0, 6),
+        awaiting_approval: [...status("trial_expired"), ...status("trial")].slice(0, 5),
+      });
+    }
     if (path === "app-config") {
       if (method === "PUT") state.version = body.min_mobile_version;
       return reply({ min_mobile_version: state.version });
@@ -301,8 +316,65 @@ export async function mockBackend(port) {
     }
     if (resource === "options" && action === "stock") {
       const row = options.find((item) => item.id === id);
-      row.stock = body.stock;
+      if (body.stock !== undefined && body.stock !== null)
+        row.stock = body.stock;
+      if ("price" in body) row.price = body.price;
       return reply(row);
+    }
+    if (resource === "catalog-entries" && method === "POST") {
+      // Mirrors the backend: "6014-2Z NKE" + brand NKE is bearing 6014-2Z; new brands created.
+      const words = body.bearing_number.trim().split(/\s+/);
+      const number =
+        words.length > 1 &&
+        words.at(-1).toLowerCase() === body.brand.trim().toLowerCase()
+          ? words.slice(0, -1).join(" ")
+          : body.bearing_number.trim();
+      let brand = brands.find(
+        (b) => b.name.toLowerCase() === body.brand.trim().toLowerCase(),
+      );
+      if (!brand) {
+        brand = {
+          id: randomUUID(),
+          name: body.brand.trim(),
+          is_active: true,
+          ...stamp,
+        };
+        brands.push(brand);
+      }
+      const existing = options.find(
+        (o) =>
+          o.bearing_number === number &&
+          o.brand.id === brand.id &&
+          (o.supplier?.id ?? null) === (body.supplier_id ?? null) &&
+          (o.type ?? null) === (body.type ?? null),
+      );
+      if (existing) {
+        if (body.stock !== null) existing.stock = body.stock;
+        if (body.price !== null) existing.price = body.price;
+        return reply({ option: existing, created: false });
+      }
+      const option = {
+        id: randomUUID(),
+        bearing_id: randomUUID(),
+        bearing_number: number,
+        brand: { id: brand.id, name: brand.name },
+        supplier: body.supplier_id
+          ? {
+              id: body.supplier_id,
+              name: suppliers.find((s) => s.id === body.supplier_id)?.name,
+            }
+          : null,
+        type: body.type,
+        supplier_part_no: null,
+        city: body.city,
+        is_active: true,
+        stock: body.stock ?? 0,
+        price: body.price,
+        stock_updated_at: now,
+        ...stamp,
+      };
+      options.unshift(option);
+      return reply({ option, created: true }, 201);
     }
     if (resource === "quotes" && id) {
       const row = quotes.find((item) => item.id === id);

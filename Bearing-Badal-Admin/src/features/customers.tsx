@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Copy, Plus, RefreshCw } from "lucide-react";
 import { useSession } from "@/components/session";
 import {
@@ -17,7 +17,15 @@ import {
   mutate,
   type Field,
 } from "@/components/ui";
-import { api, date, query, useDebounced, useQuery } from "@/lib/api";
+import {
+  api,
+  date,
+  optimistic,
+  prefetch,
+  useDebounced,
+  useQuery,
+} from "@/lib/api";
+import { PAGE_SIZE, customersPath, detailPath } from "@/lib/paths";
 import type { Customer, Page, Phone, SetupCode } from "@/lib/types";
 
 const customerFields: Field[] = [
@@ -39,6 +47,25 @@ const customerFields: Field[] = [
   },
   { name: "notes", label: "Internal notes", type: "textarea", maxLength: 2000 },
 ];
+/** What approve/activate/deactivate will change, shown before the server answers. */
+function instantPatch(
+  operation: string,
+  customer: Customer,
+): Partial<Customer> | null {
+  if (operation === "approve")
+    return {
+      approved_at: new Date().toISOString(),
+      access_status: customer.is_active ? "approved" : customer.access_status,
+    };
+  if (operation === "deactivate")
+    return { is_active: false, access_status: "deactivated" };
+  if (operation === "activate")
+    return {
+      is_active: true,
+      ...(customer.approved_at ? { access_status: "approved" } : {}),
+    };
+  return null;
+}
 type Confirmation = {
   title: string;
   detail: string;
@@ -62,8 +89,16 @@ export function Customers({
   const [creating, setCreating] = useState(false);
   const [setup, setSetup] = useState<SetupCode | null>(null);
   const list = useQuery<Page<Customer>>(
-    `admin/customers?${query({ q: term, status, offset, limit: 25 })}`,
+    customersPath({ q: term, status, offset }),
   );
+  // The next page is usually wanted next: fetch it in the background.
+  const nextPage =
+    list.data && offset + PAGE_SIZE < list.data.total
+      ? customersPath({ q: term, status, offset: offset + PAGE_SIZE })
+      : null;
+  useEffect(() => {
+    if (nextPage) prefetch(nextPage);
+  }, [nextPage]);
   return (
     <>
       <PageTitle
@@ -117,6 +152,10 @@ export function Customers({
             <DataTable
               rows={list.data.items}
               onOpen={(row) => setOpen(row.id)}
+              onPreview={(row) => {
+                prefetch(detailPath("customers", row.id));
+                prefetch(`${detailPath("customers", row.id)}/phones`);
+              }}
               openLabel={(row) => `Open customer ${row.email}`}
               columns={[
                 {
@@ -239,8 +278,8 @@ function CustomerDetail({
   onSetup: (setup: SetupCode) => void;
 }) {
   const { notify } = useSession();
-  const detail = useQuery<Customer>(`admin/customers/${id}`);
-  const phones = useQuery<Phone[]>(`admin/customers/${id}/phones`);
+  const detail = useQuery<Customer>(detailPath("customers", id));
+  const phones = useQuery<Phone[]>(`${detailPath("customers", id)}/phones`);
   const [editing, setEditing] = useState(false);
   const [addingPhone, setAddingPhone] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
@@ -261,6 +300,23 @@ function CustomerDetail({
       detail: description,
       danger,
       action: async () => {
+        // Approve, activate and deactivate show their effect at once; the server confirms
+        // in the background. Others wait for the server (reset needs the returned code).
+        const guess = customer && instantPatch(operation, customer);
+        if (guess) {
+          optimistic(id, guess, () =>
+            api<Customer>(`admin/customers/${id}/${operation}`, {
+              method: "POST",
+            }),
+          )
+            .then(() => notify(`${title} completed.`))
+            .catch((error: Error) =>
+              notify(
+                `${title} failed: ${error.message} The previous state is shown again.`,
+              ),
+            );
+          return;
+        }
         const result = await api<SetupCode>(
           `admin/customers/${id}/${operation}`,
           { method: "POST" },

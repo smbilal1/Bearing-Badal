@@ -9,7 +9,7 @@ The existing app foundation, theme and synthetic journey are reusable. Its usern
 ## Work order
 
 1. Regenerate customer API types. Update demo for email signup/login, verification and five-day approval states; implement the new screen map using existing primitives.
-2. Validate live signup, verification email, login/session restore, access expiry and admin approval. Backend must use five days, not its current seven-day default.
+2. Validate live signup, verification email, login/session restore, access expiry and admin approval. The backend uses five days since 2026-11-25.
 3. Integrate search-only home and single-brand cards; resolve exact option identity and city/company meaning. Require result-scoped filter metadata across all pages before shipping these filters live.
 4. Add editable vertical quantity selection and debounced settled-value availability. Validate request counts against existing anti-probing budgets. No stock-count retrieval or polling.
 5. Integrate reply-channel selection, unavailable consent, idempotent submission and personal request history. Confirm business email delivery; replies are manual.

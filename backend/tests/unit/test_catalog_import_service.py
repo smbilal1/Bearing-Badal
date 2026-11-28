@@ -38,7 +38,7 @@ def option_by_type(world: World, type_: str | None) -> uuid.UUID:
 
 async def test_preview_changes_nothing_and_reports_counts(world: World) -> None:
     record = await world.catalog_import_service().preview(
-        data=csv("6205-2RS,SKF,KBH,2RS,,10,,", "6205-2RS,FAG,KBH,2RS,,5,,", "6206,Nope,KBH,,,1,,"),
+        data=csv("6205-2RS,SKF,KBH,2RS,,10,,", "6205-2RS,FAG,KBH,2RS,,5,,", "6206,SKF,Nope,,,1,,"),
         filename="c.csv",
         admin_id=ADMIN,
     )
@@ -51,7 +51,11 @@ async def test_preview_changes_nothing_and_reports_counts(world: World) -> None:
     assert record.summary["bearings_created"] == 1
     assert record.summary["options_created"] == 2
     assert record.error_report == [
-        {"line": 4, "column": "brand", "message": "Brand 'Nope' does not exist. Create it first."}
+        {
+            "line": 4,
+            "column": "supplier",
+            "message": "Supplier 'Nope' does not exist. Create it first.",
+        }
     ]
     assert world.catalog.bearings == {} and world.catalog.options == {}
 
@@ -81,7 +85,7 @@ async def test_cannot_apply_twice_or_with_errors(world: World) -> None:
         await service.apply(import_id)
     assert exc.value.code == "import_not_previewed"
 
-    bad = await service.preview(data=csv("6205,Nope,KBH,,,1,,"), filename="c.csv", admin_id=ADMIN)
+    bad = await service.preview(data=csv("6205,SKF,Nope,,,1,,"), filename="c.csv", admin_id=ADMIN)
     with pytest.raises(ConflictError) as exc:
         await service.apply(bad.id)
     assert exc.value.code == "import_has_errors"

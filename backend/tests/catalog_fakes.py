@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from app.core.exceptions import ConflictError
@@ -46,8 +47,15 @@ class CatalogStore:
     import_locks: int = 0
     referenced: bool = False  # simulate rows referenced elsewhere (e.g. by a quote, from B4)
 
-    def option_key(self, o: BearingOption) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]:
+    def option_key(self, o: BearingOption) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID | None, str]:
         return (o.bearing_id, o.brand_id, o.supplier_id, o.type or "")
+
+    def supplier_of(self, o: BearingOption) -> Supplier | None:
+        return None if o.supplier_id is None else self.suppliers[o.supplier_id]
+
+    def supplier_name(self, o: BearingOption) -> str | None:
+        supplier = self.supplier_of(o)
+        return None if supplier is None else supplier.name
 
 
 def _duplicate_names(rows: Sequence[Brand] | Sequence[Supplier]) -> bool:
@@ -137,9 +145,10 @@ class FakeCatalogRepository(CatalogRepository):
         brand_id: uuid.UUID | None,
         supplier_id: uuid.UUID | None,
     ) -> bool:
-        brand, supplier = self.store.brands[o.brand_id], self.store.suppliers[o.supplier_id]
+        brand, supplier = self.store.brands[o.brand_id], self.store.supplier_of(o)
+        supplier_ok = supplier is None or supplier.is_active
         return (
-            (not active_only or (o.is_active and brand.is_active and supplier.is_active))
+            (not active_only or (o.is_active and brand.is_active and supplier_ok))
             and (brand_id is None or o.brand_id == brand_id)
             and (supplier_id is None or o.supplier_id == supplier_id)
         )
@@ -175,7 +184,7 @@ class FakeCatalogRepository(CatalogRepository):
                 results.append((0, b))
                 continue
             names = " ".join(
-                f"{self.store.brands[o.brand_id].name} {self.store.suppliers[o.supplier_id].name}"
+                f"{self.store.brands[o.brand_id].name} {self.store.supplier_name(o) or ''}"
                 for o in options
             ).lower()
             if norm and b.number_normalized == norm:
@@ -203,7 +212,7 @@ class FakeCatalogRepository(CatalogRepository):
             supplier_id=o.supplier_id,
             bearing_number=bearing.number,
             brand_name=self.store.brands[o.brand_id].name,
-            supplier_name=self.store.suppliers[o.supplier_id].name,
+            supplier_name=self.store.supplier_name(o),
             type=o.type,
             city=o.city,
         )
@@ -232,6 +241,20 @@ class FakeCatalogRepository(CatalogRepository):
     def _city_is(self, o: BearingOption, city: str | None) -> bool:
         return city is None or (o.city or "").lower() == city.lower()
 
+    async def _split_brand(self, term: str) -> tuple[str, uuid.UUID | None]:
+        words = term.split()
+        if len(words) < 2:
+            return term, None
+        for word, rest in ((words[-1], " ".join(words[:-1])), (words[0], " ".join(words[1:]))):
+            for brand in self.store.brands.values():
+                if (
+                    brand.is_active
+                    and brand.name.lower() == word.lower()
+                    and normalize_bearing_number(rest)
+                ):
+                    return rest, brand.id
+        return term, None
+
     async def search_listings(
         self,
         *,
@@ -241,11 +264,13 @@ class FakeCatalogRepository(CatalogRepository):
         offset: int,
         limit: int,
     ) -> tuple[list[ListingRow], int]:
-        term = (q or "").strip()
+        term, term_brand = await self._split_brand((q or "").strip())
         found: list[tuple[tuple[Any, ...], BearingOption]] = []
         for o in self.store.options.values():
             rank = self._listing_rank(o, term) if self._orderable(o) else None
             if rank is None or (brand_id is not None and o.brand_id != brand_id):
+                continue
+            if term_brand is not None and o.brand_id != term_brand:
                 continue
             if not self._city_is(o, city):
                 continue
@@ -267,11 +292,13 @@ class FakeCatalogRepository(CatalogRepository):
     async def listing_filters(
         self, *, q: str | None, brand_id: uuid.UUID | None, city: str | None
     ) -> ListingFilters:
-        term = (q or "").strip()
+        term, term_brand = await self._split_brand((q or "").strip())
         matching = [
             o
             for o in self.store.options.values()
-            if self._orderable(o) and self._listing_rank(o, term) is not None
+            if self._orderable(o)
+            and self._listing_rank(o, term) is not None
+            and (term_brand is None or o.brand_id == term_brand)
         ]
         brands = {
             o.brand_id: self.store.brands[o.brand_id].name
@@ -311,7 +338,7 @@ class FakeCatalogRepository(CatalogRepository):
             OptionRow(
                 option=o,
                 brand_name=self.store.brands[o.brand_id].name,
-                supplier_name=self.store.suppliers[o.supplier_id].name,
+                supplier_name=self.store.supplier_name(o),
             )
             for o in self.store.options.values()
             if o.bearing_id in bearing_ids
@@ -389,9 +416,72 @@ class FakeCatalogAdminRepository(CatalogAdminRepository):
     async def set_stock(
         self, option_id: uuid.UUID, qty: int, updated_by: uuid.UUID | None, now: datetime
     ) -> None:
+        old = self.store.stock.get(option_id)
         self.store.stock[option_id] = OptionStock(
-            option_id=option_id, qty=qty, updated_by=updated_by, updated_at=now
+            option_id=option_id,
+            qty=qty,
+            price=old.price if old else None,
+            updated_by=updated_by,
+            updated_at=now,
         )
+
+    async def set_price(
+        self,
+        option_id: uuid.UUID,
+        price: Decimal | None,
+        updated_by: uuid.UUID | None,
+        now: datetime,
+    ) -> None:
+        old = self.store.stock.get(option_id)
+        self.store.stock[option_id] = OptionStock(
+            option_id=option_id,
+            qty=old.qty if old else 0,
+            price=price,
+            updated_by=updated_by,
+            updated_at=now,
+        )
+
+    async def upsert_prices(
+        self,
+        rows: Sequence[tuple[uuid.UUID, Decimal | None]],
+        updated_by: uuid.UUID | None,
+        now: datetime,
+    ) -> None:
+        for option_id, price in rows:
+            await self.set_price(option_id, price, updated_by, now)
+
+    async def find_option(
+        self,
+        bearing_id: uuid.UUID,
+        brand_id: uuid.UUID,
+        supplier_id: uuid.UUID | None,
+        type: str | None,
+    ) -> BearingOption | None:
+        key = (bearing_id, brand_id, supplier_id, type or "")
+        return next(
+            (o for o in self.store.options.values() if self.store.option_key(o) == key), None
+        )
+
+    async def get_bearing_by_number(self, number_normalized: str) -> Bearing | None:
+        return next(
+            (b for b in self.store.bearings.values() if b.number_normalized == number_normalized),
+            None,
+        )
+
+    async def get_brand_by_name(self, name: str) -> Brand | None:
+        return next((b for b in self.store.brands.values() if b.name.lower() == name.lower()), None)
+
+    async def insert_brands(self, rows: Sequence[tuple[uuid.UUID, str]], now: datetime) -> None:
+        for brand_id, name in rows:
+            await self.add_brand(
+                Brand(id=brand_id, name=name, is_active=True, created_at=now, updated_at=now)
+            )
+
+    async def delete_unused_brands(self, brand_ids: Sequence[uuid.UUID]) -> None:
+        used = {o.brand_id for o in self.store.options.values()}
+        for brand_id in brand_ids:
+            if brand_id not in used:
+                self.store.brands.pop(brand_id, None)
 
     def _row(self, o: BearingOption) -> OptionAdminRow:
         stock = self.store.stock.get(o.id)
@@ -399,9 +489,10 @@ class FakeCatalogAdminRepository(CatalogAdminRepository):
             option=o,
             bearing_number=self.store.bearings[o.bearing_id].number,
             brand_name=self.store.brands[o.brand_id].name,
-            supplier_name=self.store.suppliers[o.supplier_id].name,
+            supplier_name=self.store.supplier_name(o),
             qty=stock.qty if stock else 0,
             stock_updated_at=stock.updated_at if stock else None,
+            price=stock.price if stock else None,
         )
 
     async def get_option_rows(self, option_ids: Sequence[uuid.UUID]) -> list[OptionAdminRow]:
@@ -455,6 +546,7 @@ class FakeCatalogAdminRepository(CatalogAdminRepository):
                     is_active=o.is_active,
                     qty=stock.qty if stock else None,
                     city=o.city,
+                    price=stock.price if stock else None,
                 )
         return result
 

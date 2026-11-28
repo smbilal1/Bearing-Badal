@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from typing import cast as type_cast
 
@@ -31,6 +32,7 @@ from sqlalchemy.orm import defer
 
 from app.core.exceptions import ConflictError
 from app.db.like import contains_pattern
+from app.db.paging import fetch_page
 from app.modules.catalog.importer import KEEP_CITY, BearingState, ExistingOptionKey, OptionState
 from app.modules.catalog.models import Bearing, BearingOption, Brand, CatalogImport
 from app.modules.catalog.stock_models import OptionStock
@@ -43,6 +45,7 @@ IMPORT_LOCK_KEY = 0x0B3A_C0DE
 
 _bearings = type_cast(Table, Bearing.__table__)
 _options = type_cast(Table, BearingOption.__table__)
+_brands = type_cast(Table, Brand.__table__)
 
 
 @dataclass(frozen=True)
@@ -50,9 +53,10 @@ class OptionAdminRow:
     option: BearingOption
     bearing_number: str
     brand_name: str
-    supplier_name: str
+    supplier_name: str | None  # None: the option has no supplier
     qty: int  # 0 when there is no option_stock row
     stock_updated_at: datetime | None
+    price: Decimal | None = None
 
 
 def _chunks[T](items: Sequence[T], size: int = BULK_CHUNK) -> Iterable[Sequence[T]]:
@@ -116,17 +120,14 @@ class CatalogAdminRepository:
             conditions.append(cast(Brand.name, Text).ilike(contains_pattern(q)))
         if is_active is not None:
             conditions.append(Brand.is_active.is_(is_active))
-        total = (
-            await self.session.execute(select(func.count()).select_from(Brand).where(*conditions))
-        ).scalar_one()
-        stmt = (
-            select(Brand)
-            .where(*conditions)
-            .order_by(Brand.name, Brand.id)
-            .offset(offset)
-            .limit(limit)
+        rows, total = await fetch_page(
+            self.session,
+            select(Brand).where(*conditions).order_by(Brand.name, Brand.id),
+            select(func.count()).select_from(Brand).where(*conditions),
+            offset=offset,
+            limit=limit,
         )
-        return list((await self.session.execute(stmt)).scalars()), total
+        return [row[0] for row in rows], total
 
     # --- Bearings ---------------------------------------------------------------------------
 
@@ -169,6 +170,51 @@ class CatalogAdminRepository:
         )
         await self.session.execute(stmt)
 
+    async def set_price(
+        self,
+        option_id: uuid.UUID,
+        price: Decimal | None,
+        updated_by: uuid.UUID | None,
+        now: datetime,
+    ) -> None:
+        """Sets (or clears) the price; creates the stock row with qty 0 if it is missing."""
+        stmt = pg_insert(OptionStock).values(
+            option_id=option_id, qty=0, price=price, updated_by=updated_by, updated_at=now
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[OptionStock.option_id],
+            set_={"price": price, "updated_by": updated_by, "updated_at": now},
+        )
+        await self.session.execute(stmt)
+
+    async def find_option(
+        self,
+        bearing_id: uuid.UUID,
+        brand_id: uuid.UUID,
+        supplier_id: uuid.UUID | None,
+        type: str | None,
+    ) -> BearingOption | None:
+        """The option with this natural key (no supplier and no type count as values)."""
+        stmt = select(BearingOption).where(
+            BearingOption.bearing_id == bearing_id,
+            BearingOption.brand_id == brand_id,
+            BearingOption.supplier_id.is_(None)
+            if supplier_id is None
+            else BearingOption.supplier_id == supplier_id,
+            func.coalesce(BearingOption.type, "") == (type or ""),
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_bearing_by_number(self, number_normalized: str) -> Bearing | None:
+        stmt = select(Bearing).where(Bearing.number_normalized == number_normalized)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_brand_by_name(self, name: str) -> Brand | None:
+        # citext: the comparison ignores case.
+        return (
+            await self.session.execute(select(Brand).where(Brand.name == name))
+        ).scalar_one_or_none()
+
     async def get_option_rows(self, option_ids: Sequence[uuid.UUID]) -> list[OptionAdminRow]:
         if not option_ids:
             return []
@@ -198,11 +244,6 @@ class CatalogAdminRepository:
         if is_active is not None:
             conditions.append(BearingOption.is_active.is_(is_active))
 
-        total = (
-            await self.session.execute(
-                select(func.count()).select_from(BearingOption).where(*conditions)
-            )
-        ).scalar_one()
         stmt = (
             select(
                 BearingOption,
@@ -211,21 +252,27 @@ class CatalogAdminRepository:
                 Supplier.name,
                 func.coalesce(OptionStock.qty, 0),
                 OptionStock.updated_at,
+                OptionStock.price,
             )
             .join(Bearing, Bearing.id == BearingOption.bearing_id)
             .join(Brand, Brand.id == BearingOption.brand_id)
-            .join(Supplier, Supplier.id == BearingOption.supplier_id)
+            .outerjoin(Supplier, Supplier.id == BearingOption.supplier_id)
             .outerjoin(OptionStock, OptionStock.option_id == BearingOption.id)
             .where(*conditions)
             .order_by(
                 Bearing.number_normalized,
                 Brand.name,
-                Supplier.name,
+                Supplier.name.nulls_first(),
                 BearingOption.type,
                 BearingOption.id,
             )
-            .offset(offset)
-            .limit(limit)
+        )
+        page, total = await fetch_page(
+            self.session,
+            stmt,
+            select(func.count()).select_from(BearingOption).where(*conditions),
+            offset=offset,
+            limit=limit,
         )
         rows = [
             OptionAdminRow(
@@ -235,10 +282,9 @@ class CatalogAdminRepository:
                 supplier_name=supplier,
                 qty=qty,
                 stock_updated_at=stock_updated_at,
+                price=price,
             )
-            for option, number, brand, supplier, qty, stock_updated_at in (
-                await self.session.execute(stmt)
-            ).all()
+            for option, number, brand, supplier, qty, stock_updated_at, price in page
         ]
         return rows, total
 
@@ -275,6 +321,7 @@ class CatalogAdminRepository:
                     BearingOption.is_active,
                     BearingOption.city,
                     OptionStock.qty,
+                    OptionStock.price,
                 )
                 .outerjoin(OptionStock, OptionStock.option_id == BearingOption.id)
                 .where(BearingOption.bearing_id.in_(chunk))
@@ -287,8 +334,65 @@ class CatalogAdminRepository:
                     is_active=row.is_active,
                     qty=row.qty,
                     city=row.city,
+                    price=row.price,
                 )
         return result
+
+    async def insert_brands(self, rows: Sequence[tuple[uuid.UUID, str]], now: datetime) -> None:
+        """(id, name) pairs: brands an import creates."""
+        for chunk in _chunks(rows):
+            await self.session.execute(
+                insert(_brands),
+                [
+                    {
+                        "id": bid,
+                        "name": name,
+                        "is_active": True,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                    for bid, name in chunk
+                ],
+            )
+
+    async def delete_unused_brands(self, brand_ids: Sequence[uuid.UUID]) -> None:
+        """Deletes the brands that no option references any more (revert of an import that
+        created them); a brand still in use is kept."""
+        for chunk in _chunks(brand_ids):
+            in_use = select(BearingOption.id).where(BearingOption.brand_id == _brands.c.id)
+            await self.session.execute(
+                delete(_brands).where(_brands.c.id.in_(chunk), ~in_use.exists())
+            )
+
+    async def upsert_prices(
+        self,
+        rows: Sequence[tuple[uuid.UUID, Decimal | None]],
+        updated_by: uuid.UUID | None,
+        now: datetime,
+    ) -> None:
+        """(option_id, price) pairs; creates missing option_stock rows with qty 0."""
+        for chunk in _chunks(rows):
+            stmt = pg_insert(OptionStock).values(
+                [
+                    {
+                        "option_id": oid,
+                        "qty": 0,
+                        "price": price,
+                        "updated_by": updated_by,
+                        "updated_at": now,
+                    }
+                    for oid, price in chunk
+                ]
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[OptionStock.option_id],
+                set_={
+                    "price": stmt.excluded.price,
+                    "updated_by": stmt.excluded.updated_by,
+                    "updated_at": stmt.excluded.updated_at,
+                },
+            )
+            await self.session.execute(stmt)
 
     async def insert_bearings(self, rows: Sequence[dict[str, Any]], now: datetime) -> None:
         for chunk in _chunks(rows):
@@ -423,18 +527,17 @@ class CatalogAdminRepository:
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def list_imports(self, *, offset: int, limit: int) -> tuple[list[CatalogImport], int]:
-        total = (
-            await self.session.execute(select(func.count()).select_from(CatalogImport))
-        ).scalar_one()
-        stmt = (
+        rows, total = await fetch_page(
+            self.session,
             select(CatalogImport)
             .options(
                 defer(CatalogImport.rows, raiseload=True),
                 defer(CatalogImport.snapshot, raiseload=True),
                 defer(CatalogImport.error_report, raiseload=True),
             )
-            .order_by(CatalogImport.created_at.desc(), CatalogImport.id.desc())
-            .offset(offset)
-            .limit(limit)
+            .order_by(CatalogImport.created_at.desc(), CatalogImport.id.desc()),
+            select(func.count()).select_from(CatalogImport),
+            offset=offset,
+            limit=limit,
         )
-        return list((await self.session.execute(stmt)).scalars()), total
+        return [row[0] for row in rows], total

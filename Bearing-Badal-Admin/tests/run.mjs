@@ -112,6 +112,23 @@ try {
   ).toBe(404);
   await page.screenshot({ path: ".qa/overview.png", fullPage: true });
 
+  // The overview is one request; a page visited before shows its rows at once (cache), even
+  // when the backend answers slowly.
+  expect(fixture.state.overviewCalls).toBeGreaterThan(0);
+  fixture.state.delayMs = 600;
+  const firstCustomer = page.getByRole("button", {
+    name: "Open customer buyer0@atlas.test",
+  });
+  await page.getByRole("link", { name: "Customers", exact: true }).click();
+  await expect(firstCustomer).toBeVisible();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: /Good to see you/ }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Customers", exact: true }).click();
+  await expect(firstCustomer).toBeVisible({ timeout: 400 });
+  fixture.state.delayMs = 0;
+
   await page.getByRole("link", { name: "Customers", exact: true }).click();
   await page
     .getByRole("button", { name: "Open customer buyer0@atlas.test" })
@@ -166,14 +183,40 @@ try {
   await page
     .getByRole("button", { name: "Open 6205 · SKF", exact: true })
     .click();
-  await page.getByRole("button", { name: "Update stock", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Update stock & price", exact: true })
+    .click();
   await page.getByLabel("Exact stock quantity").fill("55");
+  await page.getByLabel("Price per piece (Rs)").fill("3950");
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect.poll(() => fixture.state.options[0].stock).toBe(55);
+  await expect.poll(() => fixture.state.options[0].price).toBe(3950);
   await page
     .getByRole("dialog", { name: "Option details" })
     .getByRole("button", { name: "Close dialog" })
     .click();
+
+  // Data entry form: one stock-list row, no supplier, new brand created.
+  await page
+    .getByRole("button", { name: "New stock entry", exact: true })
+    .click();
+  await page.getByLabel("Bearing number / item").fill("6014-2Z NKE");
+  await page.getByRole("textbox", { name: /^Brand/ }).fill("NKE");
+  await page.getByLabel("Stock quantity").fill("14");
+  await page.getByLabel("Price per piece (Rs)").fill("4000");
+  await page.getByRole("button", { name: "Save entry", exact: true }).click();
+  await expect
+    .poll(() =>
+      fixture.state.options.map((o) => [
+        o.bearing_number,
+        o.brand.name,
+        o.supplier,
+        o.stock,
+        o.price,
+      ]),
+    )
+    .toContainEqual(["6014-2Z", "NKE", null, 14, 4000]);
+  await expect(page.getByText("Added 6014-2Z · NKE.")).toBeVisible();
   await page.screenshot({ path: ".qa/catalogue.png", fullPage: true });
 
   await page.getByRole("link", { name: "Quote requests", exact: true }).click();

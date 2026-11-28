@@ -5,7 +5,7 @@ Catalog rows are never deleted: set is_active to false instead.
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import get_catalog_admin_service, get_current_admin, require_admin_role
 from app.modules.auth.service import AdminPrincipal
@@ -20,6 +20,8 @@ from app.modules.catalog.admin_schemas import (
     BrandCreateIn,
     BrandListOut,
     BrandUpdateIn,
+    CatalogEntryIn,
+    CatalogEntryOut,
     OptionCreateIn,
     OptionListOut,
     OptionUpdateIn,
@@ -174,9 +176,34 @@ async def create_option(
         supplier_part_no=body.supplier_part_no,
         city=body.city,
         qty=body.stock,
+        price=body.price,
         admin_id=principal.admin_id,
     )
     return BearingOptionAdminOut.from_row(row)
+
+
+@router.post("/catalog-entries")
+async def save_catalog_entry(
+    body: CatalogEntryIn,
+    response: Response,
+    principal: AdminPrincipal = Depends(require_admin_role),
+    service: CatalogAdminService = Depends(get_catalog_admin_service),
+) -> CatalogEntryOut:
+    """Data entry form: one stock-list row (bearing number, brand, optional supplier, city,
+    stock, price). 201 when a new option was created, 200 when an existing one was updated."""
+    row, created = await service.save_entry(
+        bearing_number=body.bearing_number,
+        brand=body.brand,
+        supplier_id=body.supplier_id,
+        type=body.type,
+        city=body.city,
+        description=body.description,
+        qty=body.stock,
+        price=body.price,
+        admin_id=principal.admin_id,
+    )
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return CatalogEntryOut(option=BearingOptionAdminOut.from_row(row), created=created)
 
 
 @router.get("/options/{option_id}")
@@ -205,6 +232,12 @@ async def set_stock(
     principal: AdminPrincipal = Depends(require_admin_role),
     service: CatalogAdminService = Depends(get_catalog_admin_service),
 ) -> BearingOptionAdminOut:
-    """The only place stock is edited by hand (FR-ADM-1)."""
-    row = await service.set_stock(option_id, body.stock, principal.admin_id)
+    """Stock and price, edited by hand (FR-ADM-1). Only the fields sent are changed."""
+    row = await service.set_stock(
+        option_id,
+        body.stock,
+        principal.admin_id,
+        price=body.price,
+        set_price=body.price_sent,
+    )
     return BearingOptionAdminOut.from_row(row)

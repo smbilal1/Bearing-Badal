@@ -49,7 +49,10 @@ class QuoteRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("bearing_options.id", ondelete="RESTRICT"), index=True
     )
     # The option's supplier at request time, so supplier filters stay right if it changes.
-    supplier_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("suppliers.id", ondelete="RESTRICT"))
+    # None: the option had no supplier.
+    supplier_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("suppliers.id", ondelete="RESTRICT")
+    )
     quantity: Mapped[int]
     channel: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="requested")
@@ -63,7 +66,7 @@ class QuoteRequest(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     idempotency_key: Mapped[str] = mapped_column(Text)
     snapshot_bearing_number: Mapped[str] = mapped_column(Text)
     snapshot_brand: Mapped[str] = mapped_column(Text)
-    snapshot_supplier: Mapped[str] = mapped_column(Text)
+    snapshot_supplier: Mapped[str | None] = mapped_column(Text)
     snapshot_type: Mapped[str | None] = mapped_column(Text)
     quoted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

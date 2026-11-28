@@ -20,6 +20,7 @@ import {
 import { Brand } from "./brand";
 import { useSession } from "./session";
 import { Feedback } from "./ui";
+import { prefetchPage, warmWorkspace } from "@/lib/paths";
 
 const links = [
   { href: "/overview", text: "Overview", icon: LayoutDashboard },
@@ -40,6 +41,11 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!loading && !user) router.replace("/login");
   }, [user, loading, router]);
+  // Once signed in, load the main screens in the background.
+  const userId = user?.id;
+  useEffect(() => {
+    if (userId) void warmWorkspace();
+  }, [userId]);
   if (loading || !user)
     return (
       <main className="full-loading">
@@ -93,6 +99,8 @@ export function Shell({ children }: { children: ReactNode }) {
                 href={href}
                 className={path === href ? "nav-link active" : "nav-link"}
                 aria-current={path === href ? "page" : undefined}
+                onMouseEnter={() => prefetchPage(href)}
+                onFocus={() => prefetchPage(href)}
                 onClick={() => setOpen(false)}
               >
                 <Icon size={19} strokeWidth={1.7} />

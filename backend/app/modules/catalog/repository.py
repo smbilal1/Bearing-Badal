@@ -2,6 +2,9 @@
 
 Customer-safe: this module never imports or joins option_stock (BR-1; enforced by an
 import-linter contract). Admin code reuses the same search with active_only=False.
+
+Options may have no supplier (changed 2026-11-25), so suppliers are always outer-joined and
+"orderable" means: no supplier, or an active one.
 """
 
 import uuid
@@ -13,6 +16,7 @@ from sqlalchemy import ColumnElement, Select, Text, case, cast, func, literal, o
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.like import contains_pattern, prefix_pattern
+from app.db.paging import fetch_page
 from app.modules.catalog.models import Bearing, BearingOption, Brand
 from app.modules.catalog.normalize import normalize_bearing_number
 from app.modules.suppliers.models import Supplier
@@ -25,7 +29,7 @@ TRIGRAM_MIN_LENGTH = 3
 class OptionRow:
     option: BearingOption
     brand_name: str
-    supplier_name: str
+    supplier_name: str | None
 
 
 @dataclass(frozen=True)
@@ -33,10 +37,10 @@ class OrderableOption:
     """An option a customer may check and quote right now, with the names quotes snapshot."""
 
     option_id: uuid.UUID
-    supplier_id: uuid.UUID
+    supplier_id: uuid.UUID | None
     bearing_number: str
     brand_name: str
-    supplier_name: str
+    supplier_name: str | None
     type: str | None
     city: str | None = None
 
@@ -59,13 +63,18 @@ class ListingFilters:
     cities: list[str]
 
 
+def _supplier_ok() -> ColumnElement[bool]:
+    """No supplier, or an active one (Supplier must be outer-joined)."""
+    return or_(BearingOption.supplier_id.is_(None), Supplier.is_active.is_(True))
+
+
 def _orderable() -> list[ColumnElement[bool]]:
-    """The option and its bearing, brand and supplier are all active (FR-CAT-7)."""
+    """The option and its bearing, brand and supplier (if any) are all active (FR-CAT-7)."""
     return [
         BearingOption.is_active.is_(True),
         Bearing.is_active.is_(True),
         Brand.is_active.is_(True),
-        Supplier.is_active.is_(True),
+        _supplier_ok(),
     ]
 
 
@@ -75,7 +84,7 @@ def _listing_select(*columns: Any) -> Select[Any]:
         .select_from(BearingOption)
         .join(Bearing, Bearing.id == BearingOption.bearing_id)
         .join(Brand, Brand.id == BearingOption.brand_id)
-        .join(Supplier, Supplier.id == BearingOption.supplier_id)
+        .outerjoin(Supplier, Supplier.id == BearingOption.supplier_id)
     )
 
 
@@ -111,7 +120,7 @@ def _bearing_ids_with_options(*conditions: ColumnElement[bool]) -> Select[tuple[
     return (
         select(BearingOption.bearing_id)
         .join(Brand, Brand.id == BearingOption.brand_id)
-        .join(Supplier, Supplier.id == BearingOption.supplier_id)
+        .outerjoin(Supplier, Supplier.id == BearingOption.supplier_id)
         .where(*conditions)
     )
 
@@ -142,7 +151,7 @@ class CatalogRepository:
             option_filters += [
                 BearingOption.is_active.is_(True),
                 Brand.is_active.is_(True),
-                Supplier.is_active.is_(True),
+                _supplier_ok(),
             ]
         if brand_id is not None:
             option_filters.append(BearingOption.brand_id == brand_id)
@@ -193,11 +202,14 @@ class CatalogRepository:
             conditions.append(Bearing.id.in_(union(*matches)))
         order_by += [Bearing.number_normalized, Bearing.id]
 
-        total = (
-            await self.session.execute(select(func.count()).select_from(Bearing).where(*conditions))
-        ).scalar_one()
-        stmt = select(Bearing).where(*conditions).order_by(*order_by).offset(offset).limit(limit)
-        return list((await self.session.execute(stmt)).scalars()), total
+        rows, total = await fetch_page(
+            self.session,
+            select(Bearing).where(*conditions).order_by(*order_by),
+            select(func.count()).select_from(Bearing).where(*conditions),
+            offset=offset,
+            limit=limit,
+        )
+        return [row[0] for row in rows], total
 
     async def get_bearing(self, bearing_id: uuid.UUID) -> Bearing | None:
         return await self.session.get(Bearing, bearing_id)
@@ -217,10 +229,12 @@ class CatalogRepository:
         brand), ordered exact > prefix > similar number, then number, brand, type."""
         conditions = _orderable()
         ranking: list[Any] = []
-        term = (q or "").strip()
+        term, term_brand = await self._split_brand((q or "").strip())
         if term:
             condition, ranking = _listing_match(term)
             conditions.append(condition)
+        if term_brand is not None:
+            conditions.append(BearingOption.brand_id == term_brand)
         if brand_id is not None:
             conditions.append(BearingOption.brand_id == brand_id)
         if city is not None:
@@ -254,9 +268,11 @@ class CatalogRepository:
         """The brands and cities among the search results. Each list ignores its own filter,
         so choosing a brand still offers the other brands (and likewise for cities)."""
         base = _orderable()
-        term = (q or "").strip()
+        term, term_brand = await self._split_brand((q or "").strip())
         if term:
             base.append(_listing_match(term)[0])
+        if term_brand is not None:
+            base.append(BearingOption.brand_id == term_brand)
 
         brand_conditions = list(base)
         if city is not None:
@@ -282,18 +298,39 @@ class CatalogRepository:
             cities=[c for (c,) in cities.all()],
         )
 
+    async def _split_brand(self, term: str) -> tuple[str, uuid.UUID | None]:
+        """'6014-2Z NKE' or 'NKE 6014-2Z', where NKE is an active brand: search '6014-2Z' within
+        that brand (the stock list writes items as number + brand). Otherwise the term as is.
+        The last word is tried first."""
+        words = term.split()
+        if len(words) < 2:
+            return term, None
+        candidates = [(words[-1], " ".join(words[:-1])), (words[0], " ".join(words[1:]))]
+        names = {word.lower() for word, _ in candidates}
+        rows = await self.session.execute(
+            select(Brand.id, func.lower(cast(Brand.name, Text))).where(
+                func.lower(cast(Brand.name, Text)).in_(names), Brand.is_active.is_(True)
+            )
+        )
+        found = {name: brand_id for brand_id, name in rows.all()}
+        for word, rest in candidates:
+            brand_id = found.get(word.lower())
+            if brand_id is not None and normalize_bearing_number(rest):
+                return rest, brand_id
+        return term, None
+
     async def list_brands_with_options(self) -> list[Brand]:
         """Active brands that have at least one orderable option (the customer's company
         filter), by name."""
         has_option = (
             select(BearingOption.id)
             .join(Bearing, Bearing.id == BearingOption.bearing_id)
-            .join(Supplier, Supplier.id == BearingOption.supplier_id)
+            .outerjoin(Supplier, Supplier.id == BearingOption.supplier_id)
             .where(
                 BearingOption.brand_id == Brand.id,
                 BearingOption.is_active.is_(True),
                 Bearing.is_active.is_(True),
-                Supplier.is_active.is_(True),
+                _supplier_ok(),
             )
             .exists()
         )
@@ -314,7 +351,7 @@ class CatalogRepository:
             )
             .join(Bearing, Bearing.id == BearingOption.bearing_id)
             .join(Brand, Brand.id == BearingOption.brand_id)
-            .join(Supplier, Supplier.id == BearingOption.supplier_id)
+            .outerjoin(Supplier, Supplier.id == BearingOption.supplier_id)
             .where(BearingOption.id == option_id, *_orderable())
         )
         row = (await self.session.execute(stmt)).one_or_none()
@@ -345,12 +382,12 @@ class CatalogRepository:
         stmt = (
             select(BearingOption, Brand.name, Supplier.name)
             .join(Brand, Brand.id == BearingOption.brand_id)
-            .join(Supplier, Supplier.id == BearingOption.supplier_id)
+            .outerjoin(Supplier, Supplier.id == BearingOption.supplier_id)
             .where(BearingOption.bearing_id.in_(bearing_ids))
             .order_by(
                 BearingOption.bearing_id,
                 Brand.name,
-                Supplier.name,
+                Supplier.name.nulls_first(),
                 BearingOption.type,
                 BearingOption.id,
             )
@@ -359,7 +396,7 @@ class CatalogRepository:
             stmt = stmt.where(
                 BearingOption.is_active.is_(True),
                 Brand.is_active.is_(True),
-                Supplier.is_active.is_(True),
+                _supplier_ok(),
             )
         if brand_id is not None:
             stmt = stmt.where(BearingOption.brand_id == brand_id)

@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
-import { Plus, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ClipboardPlus, Plus, RefreshCw } from "lucide-react";
 import { useSession } from "@/components/session";
 import {
   Button,
@@ -19,7 +19,16 @@ import {
   type Column,
   type Field,
 } from "@/components/ui";
-import { date, number, query, useDebounced, useQuery } from "@/lib/api";
+import {
+  date,
+  number,
+  optimistic,
+  prefetch,
+  price,
+  useDebounced,
+  useQuery,
+} from "@/lib/api";
+import { PAGE_SIZE, catalogPath, detailPath } from "@/lib/paths";
 import type {
   Bearing,
   BearingDetail,
@@ -50,6 +59,48 @@ function title(row: Row) {
       ? row.name
       : `${row.bearing_number} · ${row.brand.name}`;
 }
+const PRICE_FIELD: Field = {
+  name: "price",
+  label: "Price per piece (Rs)",
+  type: "number",
+  min: 0,
+  step: 0.01,
+  hint: "Visible only to your team. Leave blank if not set.",
+};
+/** One stock-list row, like a line of the Excel import (POST admin/catalog-entries). */
+const ENTRY_FIELDS: Field[] = [
+  {
+    name: "bearing_number",
+    label: "Bearing number / item",
+    required: true,
+    maxLength: 100,
+    hint: "e.g. 6014-2Z or 6014-2Z NKE. A new number is added to the catalogue.",
+  },
+  {
+    name: "brand",
+    label: "Brand",
+    required: true,
+    maxLength: 200,
+    hint: "e.g. SKF. A brand that does not exist yet is created.",
+  },
+  {
+    name: "supplier_id",
+    label: "Supplier (optional)",
+    type: "lookup",
+    resource: "suppliers",
+  },
+  { name: "type", label: "Type / configuration (optional)", maxLength: 50 },
+  { name: "city", label: "City (optional)", maxLength: 100 },
+  {
+    name: "stock",
+    label: "Stock quantity",
+    type: "number",
+    min: 0,
+    max: 100000000,
+    hint: "If this bearing + brand + supplier + type exists, blank keeps its stock.",
+  },
+  PRICE_FIELD,
+];
 function fields(resource: Resource, row?: Row): Field[] {
   let result: Field[];
   if (resource === "bearings")
@@ -107,11 +158,11 @@ function fields(resource: Resource, row?: Row): Field[] {
       },
       {
         name: "supplier_id",
-        label: "Supplier",
+        label: "Supplier (optional)",
         type: "lookup",
         resource: "suppliers",
-        required: true,
-        selectedLabel: option?.supplier.name,
+        selectedLabel: option?.supplier?.name,
+        hint: "Internal only. Leave empty if the item has no supplier.",
       },
       { name: "type", label: "Type / configuration", maxLength: 50 },
       { name: "city", label: "City", maxLength: 100 },
@@ -130,6 +181,7 @@ function fields(resource: Resource, row?: Row): Field[] {
               max: 100000000,
               required: true,
             } as Field,
+            PRICE_FIELD,
           ]
         : []),
     ];
@@ -161,12 +213,16 @@ function columns(resource: Resource): Column<Row>[] {
         },
       },
       { title: "Brand", render: (row) => (row as Option).brand.name },
-      { title: "Supplier", render: (row) => (row as Option).supplier.name },
+      {
+        title: "Supplier",
+        render: (row) => (row as Option).supplier?.name ?? "—",
+      },
       { title: "City", render: (row) => (row as Option).city || "—" },
       {
         title: "Stock",
         render: (row) => <strong>{number((row as Option).stock)}</strong>,
       },
+      { title: "Price", render: (row) => price((row as Option).price) },
       active,
     ];
   return [
@@ -214,16 +270,32 @@ export function Catalogue({
   const [selected, setSelected] = useState("");
   const [editor, setEditor] = useState<{ row?: Row } | null>(null);
   const [stock, setStock] = useState<Option | null>(null);
+  const [entry, setEntry] = useState(false);
   const [emailEdit, setEmailEdit] = useState<{
     supplier: string;
     email?: Supplier["emails"][number];
   } | null>(null);
+  const filters = {
+    q: term,
+    is_active: active,
+    bearing_id: bearing,
+    brand_id: brand,
+    supplier_id: supplier,
+  };
   const list = useQuery<Page<Row>>(
-    `admin/${resource}?${query({ q: resource === "options" ? undefined : term, is_active: active, bearing_id: resource === "options" ? bearing : undefined, brand_id: ["bearings", "options"].includes(resource) ? brand : undefined, supplier_id: ["bearings", "options"].includes(resource) ? supplier : undefined, offset, limit: 25 })}`,
+    catalogPath(resource, { ...filters, offset }),
   );
   const detail = useQuery<Row & Partial<BearingDetail>>(
-    selected ? `admin/${resource}/${selected}` : null,
+    selected ? detailPath(resource, selected) : null,
   );
+  // The next page is usually wanted next: fetch it in the background.
+  const nextPage =
+    list.data && offset + PAGE_SIZE < list.data.total
+      ? catalogPath(resource, { ...filters, offset: offset + PAGE_SIZE })
+      : null;
+  useEffect(() => {
+    if (nextPage) prefetch(nextPage);
+  }, [nextPage]);
   const row = detail.data;
   function changed() {
     list.reload();
@@ -244,7 +316,7 @@ export function Catalogue({
         }
         subtitle={
           resource === "options"
-            ? "Manage each bearing, brand and supplier combination. Exact stock is visible only to your team."
+            ? "Manage each bearing and brand (supplier optional). Exact stock and prices are visible only to your team."
             : "Keep records accurate. Deactivate entries when they should no longer be offered."
         }
       >
@@ -252,8 +324,21 @@ export function Catalogue({
           <RefreshCw size={15} />
           Refresh
         </Button>
+        {canEdit && ["bearings", "options"].includes(resource) && (
+          <Button onClick={() => setEntry(true)}>
+            <ClipboardPlus size={16} />
+            New stock entry
+          </Button>
+        )}
         {canEdit && (
-          <Button onClick={() => setEditor({})}>
+          <Button
+            variant={
+              ["bearings", "options"].includes(resource)
+                ? "secondary"
+                : undefined
+            }
+            onClick={() => setEditor({})}
+          >
             <Plus size={16} />
             Add {names[resource].toLowerCase()}
           </Button>
@@ -348,6 +433,7 @@ export function Catalogue({
               rows={list.data.items}
               columns={columns(resource)}
               onOpen={(row) => setSelected(row.id)}
+              onPreview={(row) => prefetch(detailPath(resource, row.id))}
               openLabel={(row) => `Open ${title(row)}`}
             />
             <Pager
@@ -386,8 +472,9 @@ export function Catalogue({
                   ...("stock" in row
                     ? ([
                         ["Stock quantity", number(row.stock)],
+                        ["Price", price(row.price)],
                         ["Brand", row.brand.name],
-                        ["Supplier", row.supplier.name],
+                        ["Supplier", row.supplier?.name ?? "—"],
                         ["City", row.city],
                         ["Configuration", row.type],
                         ["Supplier part number", row.supplier_part_no],
@@ -411,7 +498,9 @@ export function Catalogue({
                     Edit {names[resource].toLowerCase()}
                   </Button>
                   {"stock" in row && (
-                    <Button onClick={() => setStock(row)}>Update stock</Button>
+                    <Button onClick={() => setStock(row)}>
+                      Update stock & price
+                    </Button>
                   )}
                 </div>
               )}
@@ -422,7 +511,10 @@ export function Catalogue({
                     rows={row.options}
                     columns={[
                       { title: "Brand", render: (o) => o.brand.name },
-                      { title: "Supplier", render: (o) => o.supplier.name },
+                      {
+                        title: "Supplier",
+                        render: (o) => o.supplier?.name ?? "—",
+                      },
                       {
                         title: "Type / city",
                         render: (o) => (
@@ -446,6 +538,7 @@ export function Catalogue({
                             number(o.stock)
                           ),
                       },
+                      { title: "Price", render: (o) => price(o.price) },
                       {
                         title: "Visibility",
                         render: (o) => (
@@ -523,7 +616,7 @@ export function Catalogue({
                   ...("stock" in editor.row
                     ? {
                         brand_id: editor.row.brand.id,
-                        supplier_id: editor.row.supplier.id,
+                        supplier_id: editor.row.supplier?.id ?? "",
                       }
                     : {}),
                 }
@@ -551,7 +644,7 @@ export function Catalogue({
       )}
       {stock && (
         <Editor
-          title={`Update stock · ${stock.bearing_number}`}
+          title={`Update stock & price · ${stock.bearing_number}`}
           fields={[
             {
               name: "stock",
@@ -560,15 +653,45 @@ export function Catalogue({
               min: 0,
               max: 100000000,
               required: true,
-              hint: `${stock.brand.name} · ${stock.supplier.name}. Customers only see whether their requested quantity is available.`,
+              hint: `${stock.brand.name}${stock.supplier ? ` · ${stock.supplier.name}` : ""}. Customers only see whether their requested quantity is available.`,
             },
+            PRICE_FIELD,
           ]}
-          initial={{ stock: stock.stock }}
+          initial={{ stock: stock.stock, price: stock.price ?? "" }}
           onClose={() => setStock(null)}
           onSave={async (values) => {
-            await mutate(`admin/options/${stock.id}/stock`, "PATCH", values);
+            // Shown at once; the server confirms in the background.
+            const target = stock;
+            optimistic(target.id, values, () =>
+              mutate(`admin/options/${target.id}/stock`, "PATCH", values),
+            )
+              .then(() => notify("Stock and price saved."))
+              .catch((error: Error) =>
+                notify(
+                  `Stock and price were not saved: ${error.message} The previous values are shown again.`,
+                ),
+              );
+          }}
+        />
+      )}
+      {entry && (
+        <Editor
+          title="New stock entry"
+          fields={ENTRY_FIELDS}
+          submitLabel="Save entry"
+          onClose={() => setEntry(false)}
+          onSave={async (values) => {
+            const result = (await mutate(
+              "admin/catalog-entries",
+              "POST",
+              values,
+            )) as { created: boolean; option: Option };
             changed();
-            notify("Stock updated.");
+            notify(
+              result.created
+                ? `Added ${result.option.bearing_number} · ${result.option.brand.name}.`
+                : `Updated the existing ${result.option.bearing_number} · ${result.option.brand.name}.`,
+            );
           }}
         />
       )}

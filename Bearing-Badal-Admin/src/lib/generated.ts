@@ -357,6 +357,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/catalog-entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Catalog Entry
+         * @description Data entry form: one stock-list row (bearing number, brand, optional supplier, city,
+         *     stock, price). 201 when a new option was created, 200 when an existing one was updated.
+         */
+        post: operations["save_catalog_entry_api_v1_admin_catalog_entries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/options/{option_id}": {
         parameters: {
             query?: never;
@@ -390,7 +411,7 @@ export interface paths {
         head?: never;
         /**
          * Set Stock
-         * @description The only place stock is edited by hand (FR-ADM-1).
+         * @description Stock and price, edited by hand (FR-ADM-1). Only the fields sent are changed.
          */
         patch: operations["set_stock_api_v1_admin_options__option_id__stock_patch"];
         trace?: never;
@@ -630,6 +651,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overview
+         * @description Counts for the tiles (each matches the list it links to), the latest quote requests and
+         *     the accounts awaiting approval.
+         */
+        get: operations["get_overview_api_v1_admin_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -809,7 +851,7 @@ export interface components {
             /** Bearing Number */
             bearing_number: string;
             brand: components["schemas"]["NamedOut"];
-            supplier: components["schemas"]["NamedOut"];
+            supplier: components["schemas"]["NamedOut"] | null;
             /** Type */
             type: string | null;
             /** Supplier Part No */
@@ -820,6 +862,8 @@ export interface components {
             is_active: boolean;
             /** Stock */
             stock: number;
+            /** Price */
+            price: number | null;
             /** Stock Updated At */
             stock_updated_at: string | null;
             /**
@@ -930,6 +974,49 @@ export interface components {
             name?: string | null;
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /**
+         * CatalogEntryIn
+         * @description One stock-list row typed in by hand, like a row of the Excel import: the bearing and a
+         *     new brand are created when needed, and an existing option with the same bearing, brand,
+         *     supplier and type is updated instead of duplicated.
+         */
+        CatalogEntryIn: {
+            /**
+             * Bearing Number
+             * @description '6014-2Z NKE' works too
+             * @example 6014-2Z
+             */
+            bearing_number: string;
+            /**
+             * Brand
+             * @example NKE
+             */
+            brand: string;
+            /** Supplier Id */
+            supplier_id?: string | null;
+            /** Type */
+            type?: string | null;
+            /**
+             * City
+             * @example Lahore
+             */
+            city?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Stock
+             * @example 14
+             */
+            stock?: number | null;
+            /** Price */
+            price?: (number | string) | null;
+        };
+        /** CatalogEntryOut */
+        CatalogEntryOut: {
+            option: components["schemas"]["BearingOptionAdminOut"];
+            /** Created */
+            created: boolean;
         };
         /**
          * CatalogImportDetailOut
@@ -1144,6 +1231,11 @@ export interface components {
         /** ImportSummaryOut */
         ImportSummaryOut: {
             /**
+             * Brands Created
+             * @default 0
+             */
+            brands_created: number;
+            /**
              * Bearings Created
              * @default 0
              */
@@ -1168,6 +1260,11 @@ export interface components {
              * @default 0
              */
             stock_updated: number;
+            /**
+             * Prices Updated
+             * @default 0
+             */
+            prices_updated: number;
             /**
              * Unchanged
              * @default 0
@@ -1204,11 +1301,8 @@ export interface components {
              * Format: uuid
              */
             brand_id: string;
-            /**
-             * Supplier Id
-             * Format: uuid
-             */
-            supplier_id: string;
+            /** Supplier Id */
+            supplier_id?: string | null;
             /**
              * Type
              * @example 2RS
@@ -1226,6 +1320,8 @@ export interface components {
              * @default 0
              */
             stock: number;
+            /** Price */
+            price?: (number | string) | null;
         };
         /** OptionListOut */
         OptionListOut: {
@@ -1241,7 +1337,10 @@ export interface components {
         OptionUpdateIn: {
             /** Brand Id */
             brand_id?: string | null;
-            /** Supplier Id */
+            /**
+             * Supplier Id
+             * @description null removes the supplier
+             */
             supplier_id?: string | null;
             /** Type */
             type?: string | null;
@@ -1254,6 +1353,23 @@ export interface components {
             city?: string | null;
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /** OverviewAdminOut */
+        OverviewAdminOut: {
+            /** New Requests */
+            new_requests: number;
+            /** Trial */
+            trial: number;
+            /** Trial Expired */
+            trial_expired: number;
+            /** Approved Customers */
+            approved_customers: number;
+            /** Active Bearings */
+            active_bearings: number;
+            /** Recent Quotes */
+            recent_quotes: components["schemas"]["QuoteAdminOut"][];
+            /** Awaiting Approval */
+            awaiting_approval: components["schemas"]["CustomerAdminOut"][];
         };
         /** PhoneIn */
         PhoneIn: {
@@ -1305,17 +1421,14 @@ export interface components {
              * Format: uuid
              */
             option_id: string;
-            /**
-             * Supplier Id
-             * Format: uuid
-             */
-            supplier_id: string;
+            /** Supplier Id */
+            supplier_id: string | null;
             /** Bearing Number */
             bearing_number: string;
             /** Brand */
             brand: string;
             /** Supplier */
-            supplier: string;
+            supplier: string | null;
             /** Type */
             type: string | null;
             /** Quantity */
@@ -1563,10 +1676,15 @@ export interface components {
             /** Password */
             password: string;
         };
-        /** StockIn */
+        /**
+         * StockIn
+         * @description Only the fields sent are changed; price null clears it.
+         */
         StockIn: {
             /** Stock */
-            stock: number;
+            stock?: number | null;
+            /** Price */
+            price?: (number | string) | null;
         };
         /** SupplierAdminOut */
         SupplierAdminOut: {
@@ -2598,6 +2716,39 @@ export interface operations {
             };
         };
     };
+    save_catalog_entry_api_v1_admin_catalog_entries_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogEntryIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogEntryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_option_api_v1_admin_options__option_id__get: {
         parameters: {
             query?: never;
@@ -3201,6 +3352,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_overview_api_v1_admin_overview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewAdminOut"];
                 };
             };
         };

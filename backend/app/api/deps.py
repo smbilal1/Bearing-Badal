@@ -22,6 +22,7 @@ from app.modules.catalog.import_service import CatalogImportService
 from app.modules.catalog.service import CatalogService
 from app.modules.customers.admin_service import CustomerAdminService
 from app.modules.customers.service import CustomerService
+from app.modules.overview.service import AdminOverviewService
 from app.modules.quotes.admin_service import QuoteAdminService
 from app.modules.quotes.service import QuoteService
 from app.modules.suppliers.admin_service import SupplierAdminService
@@ -34,9 +35,22 @@ def get_app_settings(request: Request) -> Settings:
     return settings
 
 
+READ_METHODS = frozenset({"GET", "HEAD"})
+
+
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
-    """One session per request; the service commits, anything uncommitted is rolled back."""
-    async with request.app.state.sessionmaker() as session:
+    """One session per request; the service commits, anything uncommitted is rolled back.
+
+    GET/HEAD requests only read (plus the auth last-used touch, one UPDATE), so they use an
+    autocommit session: no BEGIN/ROLLBACK round trips. Never add a multi-statement write or a
+    row lock (FOR UPDATE) to a GET route.
+    """
+    factory = (
+        request.app.state.read_sessionmaker
+        if request.method in READ_METHODS
+        else request.app.state.sessionmaker
+    )
+    async with factory() as session:
         yield session
 
 
@@ -109,6 +123,11 @@ def get_quote_service(
 
 def get_quote_admin_service(session: AsyncSession = Depends(get_session)) -> QuoteAdminService:
     return container.build_quote_admin_service(session)
+
+
+def get_admin_overview_service(request: Request) -> AdminOverviewService:
+    """Read-only, and its reads run concurrently in their own (autocommit) sessions."""
+    return container.build_admin_overview_service(request.app.state.read_sessionmaker)
 
 
 # --- Guards (ARCHITECTURE.md §4.9) --------------------------------------------------------

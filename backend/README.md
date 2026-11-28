@@ -67,28 +67,45 @@ can approve signed-up customers.
 
 Under `/api/v1/admin`: `brands`, `suppliers` (+ `…/{id}/emails`), `bearings` (search with
 `?q=`; formatting-tolerant, so `6205-2RS` finds `6205 2rs`), `options`, and
-`PATCH options/{id}/stock`. Nothing is deleted: send `is_active: false` instead. Stock appears
-only in admin responses (BR-1).
+`PATCH options/{id}/stock` (`{stock?, price?}`; only the fields sent change, `price: null`
+clears it). Nothing is deleted: send `is_active: false` instead. Stock and price appear only
+in admin responses (BR-1): customers get quotes, never prices.
+
+An option's supplier is optional (changed 2026-11-25: the stock list has none). Options without
+a supplier are offered to customers like any other.
+
+**Data entry** (`POST /api/v1/admin/catalog-entries`): one stock-list row typed in by hand,
+`{bearing_number, brand, supplier_id?, type?, city?, description?, stock?, price?}`. Same rules
+as the import: `6014-2Z NKE` with brand NKE is bearing `6014-2Z`; a new bearing or brand is
+created; an existing option with the same bearing, brand, supplier and type is updated (blank
+fields keep their values). 201 created, 200 updated.
 
 **Import** (`/api/v1/admin/imports`): upload a `.csv` (UTF-8) or `.xlsx` file, at most 10 MB
 and 100,000 rows. The upload returns a preview (counts plus every row error) and changes
-nothing. Then `POST …/{id}/apply`; `POST …/{id}/revert` undoes the latest applied import.
+nothing. Then `POST …/{id}/apply`; `POST …/{id}/revert` undoes the latest applied import,
+including the brands it created. The stock list (`Item, Brand, Quantity, Price`) imports as is.
 
 | Column | Required | Notes |
 |---|---|---|
-| `bearing_number` | yes | also accepted: `bearing_no`, `number`, `bearing` |
-| `brand`, `supplier` | yes | must already exist and be active (create them first) |
+| `bearing_number` | yes | also accepted: `item`, `bearing_no`, `number`, `bearing`. A trailing brand word is removed: `6014-2Z NKE` (brand NKE) is `6014-2Z` |
+| `brand` | yes | created if it does not exist; an inactive brand is an error |
+| `supplier` | | optional; when given it must already exist and be active |
 | `type` | | part of the option's identity: e.g. `2RS`, `ZZ`, blank |
 | `supplier_part_no`, `description` | | blank keeps the current value |
 | `city` (or `location`) | | e.g. `Lahore`; blank keeps the current value |
 | `stock` | | whole number ≥ 0 (also `qty`, `quantity`); blank keeps the current value |
+| `price` | | number ≥ 0, rounded to 2 decimals (also `unit_price`, `rate`); admin-only; blank keeps the current value |
 | `active` | | yes/no; blank keeps the current value, new options default to yes |
 
-A row matching an existing (bearing number, brand, supplier, type) updates that option;
-otherwise the option, and if needed the bearing, is created.
+A row matching an existing (bearing number, brand, supplier, type) updates that option (no
+supplier counts as a value of its own); otherwise the option, and if needed the bearing, is
+created.
 
-> The bearing-number normalisation (`app/modules/catalog/normalize.py`) is provisional until
-> it is checked against a real catalog export.
+Customers can search `6014-2Z NKE` or `NKE 6014-2Z`: when the first or last word is an active
+brand name, the rest is searched as a bearing number within that brand.
+
+> The bearing-number normalisation (`app/modules/catalog/normalize.py`) was checked against the
+> stock list of 2026-11-12 (134 items, SKF and NKE): no two items collapse to the same number.
 
 ## Customer API (mobile app)
 
@@ -167,8 +184,10 @@ doubling, capped at 1 h, `OUTBOX_MAX_ATTEMPTS` tries). If no inbox is configured
 stored as `failed` with the reason, visible under `GET /api/v1/admin/quotes/{id}/emails`; the
 quote itself is never lost.
 
-> Only `EMAIL_PROVIDER=fake` exists until a provider is chosen (FR-MAIL-3). It logs instead of
-> sending, and the worker refuses to start with it when `ENV=prod`.
+> `EMAIL_PROVIDER=smtp` sends through a mailbox: set `EMAIL_FROM` to the mailbox address and
+> `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`ssl` for 465, `starttls` for 587), `SMTP_USERNAME`,
+> `SMTP_PASSWORD`. `EMAIL_PROVIDER=fake` logs instead of sending; the worker refuses to start
+> with it when `ENV=prod`.
 
 ## Auth contract for client apps
 
@@ -178,7 +197,7 @@ quote itself is never lost.
      6-digit code (valid 10 minutes). Same answer for an email that already has an account (it
      gets no code), so the endpoint does not reveal who is registered.
   2. `POST /api/v1/customer/auth/verify-email` `{email, code, password}` (the same password)
-     creates the account, starts the **7-day trial** and returns tokens. Wrong or expired code:
+     creates the account, starts the **5-day trial** and returns tokens. Wrong or expired code:
      401 `invalid_code`; after 5 wrong tries the code stops working.
   3. `POST /api/v1/customer/auth/resend-code` `{email}`: a new code, at most once a minute.
   - Phone numbers must be in international format (`+923001234567`).

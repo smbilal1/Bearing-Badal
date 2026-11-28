@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
   Download,
@@ -27,10 +27,13 @@ import {
   downloadCsv,
   label,
   number,
+  optimistic,
+  prefetch,
   query,
   useDebounced,
   useQuery,
 } from "@/lib/api";
+import { PAGE_SIZE, detailPath, quotesPath } from "@/lib/paths";
 import type { Page, Quote, QuoteDetail, QuoteStatus } from "@/lib/types";
 
 export function Quotes({
@@ -73,9 +76,15 @@ export function Quotes({
         ).toISOString()
       : "",
   };
-  const list = useQuery<Page<Quote>>(
-    `admin/quotes?${query({ ...args, offset, limit: 25 })}`,
-  );
+  const list = useQuery<Page<Quote>>(quotesPath(args, offset));
+  // The next page is usually wanted next: fetch it in the background.
+  const nextPage =
+    list.data && offset + PAGE_SIZE < list.data.total
+      ? quotesPath(args, offset + PAGE_SIZE)
+      : null;
+  useEffect(() => {
+    if (nextPage) prefetch(nextPage);
+  }, [nextPage]);
   function filter(name: keyof typeof filters, value: string) {
     setFilters((current) => ({ ...current, [name]: value }));
     setOffset(0);
@@ -280,6 +289,7 @@ export function Quotes({
             <DataTable
               rows={list.data.items}
               onOpen={(row) => setOpen(row.id)}
+              onPreview={(row) => prefetch(detailPath("quotes", row.id))}
               openLabel={(row) => `Open request ${row.reference}`}
               columns={[
                 {
@@ -355,7 +365,7 @@ function QuoteDetails({
   onChanged: () => void;
 }) {
   const { notify } = useSession();
-  const detail = useQuery<QuoteDetail>(`admin/quotes/${id}`);
+  const detail = useQuery<QuoteDetail>(detailPath("quotes", id));
   const [editing, setEditing] = useState(false);
   const data = detail.data;
   const row = data?.quote;
@@ -505,10 +515,20 @@ function QuoteDetails({
           initial={{ status: allowed[0] }}
           onClose={() => setEditing(false)}
           onSave={async (values) => {
-            await mutate(`admin/quotes/${id}/status`, "POST", values);
-            detail.reload();
-            onChanged();
-            notify("Request status updated.");
+            // The new status shows at once; the server confirms in the background (and the
+            // history refreshes when it does).
+            optimistic(id, { status: values.status }, () =>
+              mutate(`admin/quotes/${id}/status`, "POST", values),
+            )
+              .then(() => {
+                onChanged();
+                notify("Request status updated.");
+              })
+              .catch((error: Error) =>
+                notify(
+                  `The status was not changed: ${error.message} The previous status is shown again.`,
+                ),
+              );
           }}
         />
       )}

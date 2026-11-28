@@ -8,11 +8,12 @@ services the same way.
 from datetime import timedelta
 from functools import lru_cache
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.integrations.email.base import EmailSender
 from app.integrations.email.fake import FakeEmailSender
+from app.integrations.email.smtp import SmtpEmailSender
 from app.modules.app_config.repository import AppSettingRepository
 from app.modules.app_config.service import AppConfigService
 from app.modules.auth.admin_service import AdminAccountService
@@ -37,6 +38,8 @@ from app.modules.customers.repository import (
 from app.modules.customers.service import CustomerService
 from app.modules.notifications.repository import OutboxRepository
 from app.modules.notifications.service import OutboxDispatcher, OutboxPolicy
+from app.modules.overview.repository import OverviewRepository
+from app.modules.overview.service import AdminOverviewService
 from app.modules.quotes.admin_service import QuoteAdminService
 from app.modules.quotes.repository import QuoteRepository
 from app.modules.quotes.service import QuoteNotificationConfig, QuoteService
@@ -159,6 +162,13 @@ def build_quote_service(session: AsyncSession, settings: Settings) -> QuoteServi
     )
 
 
+def build_admin_overview_service(
+    read_sessions: async_sessionmaker[AsyncSession],
+) -> AdminOverviewService:
+    """Takes a session factory, not a session: its reads run concurrently, each in its own."""
+    return AdminOverviewService(reads=OverviewRepository(read_sessions))
+
+
 def build_quote_admin_service(session: AsyncSession) -> QuoteAdminService:
     return QuoteAdminService(
         uow=session, quotes=QuoteRepository(session), outbox=OutboxRepository(session)
@@ -174,6 +184,18 @@ def build_email_sender(settings: Settings) -> EmailSender:
                 "without being sent. Configure a real provider."
             )
         return FakeEmailSender()
+    if settings.email_provider == "smtp":
+        if not settings.smtp_host:
+            raise RuntimeError("EMAIL_PROVIDER=smtp needs SMTP_HOST.")
+        return SmtpEmailSender(
+            host=settings.smtp_host,
+            port=settings.smtp_port,
+            username=settings.smtp_username,
+            password=settings.smtp_password.get_secret_value(),
+            sender=settings.email_from,
+            security=settings.smtp_security,
+            timeout_seconds=settings.email_send_timeout_seconds,
+        )
     raise RuntimeError(f"Unknown EMAIL_PROVIDER: {settings.email_provider}")
 
 

@@ -706,6 +706,53 @@ td small {
   flex-direction: column;
   color: var(--red);
 }
+/* Placeholder rows shown only the first time a page loads (see Skeleton in ui.tsx). */
+.skeleton {
+  padding: 14px 22px;
+}
+.skeleton-row {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+.skeleton-row:last-child {
+  border-bottom: 0;
+}
+.skeleton-row span {
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--silver) 25%,
+    #e6e8ec 50%,
+    var(--silver) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.3s ease-in-out infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-row span {
+    animation: none;
+  }
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 .empty {
   padding: 54px 25px;
   text-align: center;

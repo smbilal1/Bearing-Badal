@@ -85,11 +85,22 @@ export function Feedback({
         )}
       </div>
     );
-  return loading ? (
-    <div className="feedback" role="status">
-      <LoaderCircle className="spin" size={20} /> Loading…
+  return loading ? <Skeleton /> : null;
+}
+/** Placeholder rows while a page loads for the first time (cached pages show at once). */
+export function Skeleton({ rows = 5 }: { rows?: number }) {
+  return (
+    <div className="skeleton" role="status">
+      <span className="visually-hidden">Loading…</span>
+      {Array.from({ length: rows }, (_, index) => (
+        <div className="skeleton-row" key={index} aria-hidden="true">
+          <span style={{ width: `${34 - (index % 3) * 6}%` }} />
+          <span style={{ width: "22%" }} />
+          <span style={{ width: `${14 + (index % 2) * 6}%` }} />
+        </div>
+      ))}
     </div>
-  ) : null;
+  );
 }
 export function Empty({
   title = "Nothing here yet",
@@ -174,11 +185,14 @@ export function DataTable<T extends { id: string }>({
   columns,
   onOpen,
   openLabel,
+  onPreview,
 }: {
   rows: T[];
   columns: Column<T>[];
   onOpen?: (row: T) => void;
   openLabel?: (row: T) => string;
+  /** Called when the pointer or focus reaches a row: a chance to prefetch its details. */
+  onPreview?: (row: T) => void;
 }) {
   if (!rows.length)
     return (
@@ -201,7 +215,11 @@ export function DataTable<T extends { id: string }>({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.id}>
+            <tr
+              key={row.id}
+              onMouseEnter={onPreview && (() => onPreview(row))}
+              onFocus={onPreview && (() => onPreview(row))}
+            >
               {columns.map((col, index) => (
                 <td key={col.title}>
                   {index === 0 && onOpen ? (
@@ -344,6 +362,8 @@ export type Field = {
   resource?: string;
   selectedLabel?: string;
   hint?: string;
+  /** Number fields: 1 (whole numbers) unless set, e.g. 0.01 for prices. */
+  step?: number;
 };
 export function Editor({
   title,
@@ -372,7 +392,10 @@ export function Editor({
         field.type === "checkbox"
           ? raw === "on"
           : field.type === "number"
-            ? Number(raw)
+            ? // Blank means "no value" (e.g. no price), not 0.
+              String(raw ?? "").trim() === ""
+              ? null
+              : Number(raw)
             : String(raw ?? "").trim() || null;
     });
     setBusy(true);
@@ -445,7 +468,7 @@ export function Editor({
                 defaultValue={String(initial[field.name] ?? "")}
                 min={field.min}
                 max={field.max}
-                step={field.type === "number" ? 1 : undefined}
+                step={field.type === "number" ? (field.step ?? 1) : undefined}
                 maxLength={field.maxLength ?? 200}
               />
             )}

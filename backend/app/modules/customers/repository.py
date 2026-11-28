@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
 from app.db.like import contains_pattern
+from app.db.paging import fetch_page
 from app.modules.customers.access import AccessStatus, access_status_clause
 from app.modules.customers.models import Customer, CustomerPhone, PendingSignup
 
@@ -63,19 +64,16 @@ class CustomerRepository:
         if status is not None:
             conditions.append(access_status_clause(status, now))
 
-        total = (
-            await self.session.execute(
-                select(func.count()).select_from(Customer).where(*conditions)
-            )
-        ).scalar_one()
-        stmt = (
+        rows, total = await fetch_page(
+            self.session,
             select(Customer)
             .where(*conditions)
-            .order_by(Customer.created_at.desc(), Customer.id.desc())
-            .offset(offset)
-            .limit(limit)
+            .order_by(Customer.created_at.desc(), Customer.id.desc()),
+            select(func.count()).select_from(Customer).where(*conditions),
+            offset=offset,
+            limit=limit,
         )
-        return list((await self.session.execute(stmt)).scalars()), total
+        return [row[0] for row in rows], total
 
 
 class PendingSignupRepository:

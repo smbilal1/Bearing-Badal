@@ -80,7 +80,7 @@ Types: `uuid`, `text`, `int`, `bool`, `timestamptz`, `jsonb`. `citext` = case-in
 | setup_code_hash | text, null | argon2 hash of the one-time setup code (see note) |
 | setup_code_expires_at | timestamptz, null | default 7 days after issue |
 | email_verified_at | timestamptz, null | set when a self sign-up verifies its email code |
-| trial_ends_at | timestamptz, null | self sign-up: verification time + 7 days; NULL for admin-created customers |
+| trial_ends_at | timestamptz, null | self sign-up: verification time + 5 days (7 before 2026-11-25); NULL for admin-created customers |
 | approved_at / approved_by | timestamptz / uuid FK → admins, null | admin approval; admin-created customers are approved at creation |
 | is_active | bool, not null, default true | FR-AUTH-2 |
 | deactivated_at | timestamptz | |
@@ -190,13 +190,13 @@ Rotating refresh tokens: on refresh, lock the row (`FOR UPDATE`), revoke it, set
 | id | uuid PK | |
 | bearing_id | uuid FK → bearings, not null | RESTRICT |
 | brand_id | uuid FK → brands, not null | RESTRICT |
-| supplier_id | uuid FK → suppliers, not null | RESTRICT. One supplier per option (assumption Q6) |
+| supplier_id | uuid FK → suppliers, null | RESTRICT. At most one supplier per option; null: none (changed 2026-11-25, Q6) |
 | type | text | e.g. `2RS`, `ZZ`, `open` |
 | supplier_part_no | text | optional |
 | city | citext, null, indexed | where the option is offered, e.g. `Lahore`; the customer city filter (FR-CAT-8, added 2026-10-27). Stored cleaned (`normalize_city`) |
 | is_active | bool, default true | FR-CAT-7 hides inactive |
 | timestamps | | |
-| unique index | `(bearing_id, brand_id, supplier_id, coalesce(type, ''))` | no duplicate options |
+| unique index | `(bearing_id, brand_id, supplier_id, coalesce(type, ''))` NULLS NOT DISTINCT | no duplicate options; no supplier counts as one value (migration 0009) |
 
 **`option_stock`** (admin and availability service only)
 
@@ -204,6 +204,7 @@ Rotating refresh tokens: on refresh, lock the row (`FOR UPDATE`), revoke it, set
 |---|---|---|
 | option_id | uuid PK, FK → bearing_options | 1:1 |
 | qty | int, not null, default 0 | CHECK `qty >= 0` |
+| price | numeric(12,2), null | CHECK `price >= 0`. Our selling price per piece, admin-only like `qty` (added 2026-11-25, Q8); null: not set |
 | updated_at | timestamptz | |
 | updated_by | uuid FK → admins, null | null for imports |
 
@@ -238,7 +239,7 @@ Indexes: `(customer_id, option_id, created_at desc)` for probing detection; `(cr
 | reference | text, **unique**, not null | `QR-000123`, from sequence `quote_reference_seq`; see the reference format note below |
 | customer_id | uuid FK → customers, not null | RESTRICT |
 | option_id | uuid FK → bearing_options, not null | RESTRICT |
-| supplier_id | uuid FK → suppliers, not null | RESTRICT. The option's supplier **at request time**, so admin supplier filters stay correct if the option's supplier changes later |
+| supplier_id | uuid FK → suppliers, null | RESTRICT. The option's supplier **at request time**, so admin supplier filters stay correct if the option's supplier changes later; null when the option had none (2026-11-25) |
 | quantity | int, not null | CHECK > 0 |
 | channel | text, not null | `app` / `whatsapp` |
 | status | text, not null, default `'requested'` | CHECK in (`requested`, `quoted`, `closed`, `cancelled`) |
