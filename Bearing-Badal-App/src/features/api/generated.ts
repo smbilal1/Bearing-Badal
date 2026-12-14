@@ -222,9 +222,12 @@ export interface paths {
         };
         /**
          * Search Bearings
-         * @description Formatting-tolerant ('6205-2RS' finds '6205 2rs'); exact matches first, then prefix,
-         *     then similar numbers. Each bearing lists its active options (filtered by brand/supplier
-         *     when given). With `brand_id`, only bearings that have an option of that brand.
+         * @description One item per bearing and brand (one card each). Use the item's `option_id` for
+         *     `POST /availability` and `POST /quotes`.
+         *
+         *     Formatting-tolerant ('6205-2RS' finds '6205 2rs'); exact numbers first, then prefix, then
+         *     similar numbers. `filters` lists the brands and cities found for this search, to fill
+         *     the filter choices; each list ignores its own filter.
          */
         get: operations["search_bearings_api_v1_customer_bearings_get"];
         put?: never;
@@ -476,16 +479,17 @@ export interface components {
             /** Name */
             name: string;
         };
-        /** BearingListCustomerOut */
-        BearingListCustomerOut: {
+        /** BearingSearchCustomerOut */
+        BearingSearchCustomerOut: {
             /** Items */
-            items: components["schemas"]["BearingCustomerOut"][];
+            items: components["schemas"]["BearingListingCustomerOut"][];
             /** Total */
             total: number;
+            filters: components["schemas"]["SearchFiltersCustomerOut"];
         };
         /**
          * BearingCustomerOut
-         * @description A bearing number with its active options grouped under it (FR-CAT-3).
+         * @description A bearing number with its active options (bearing detail, FR-CAT-3).
          */
         BearingCustomerOut: {
             /**
@@ -550,8 +554,6 @@ export interface components {
             bearing_number: string;
             /** Brand */
             brand: string;
-            /** Supplier */
-            supplier: string;
             /** Type */
             type: string | null;
             /** Quantity */
@@ -600,6 +602,42 @@ export interface components {
         };
         /** @enum {string} */
         AccessStatus: "approved" | "trial" | "trial_expired" | "deactivated";
+        /**
+         * BearingListingCustomerOut
+         * @description One search result card: one bearing number in one brand. option_id is what the
+         *     availability check and the quote request take.
+         */
+        BearingListingCustomerOut: {
+            /**
+             * Option Id
+             * Format: uuid
+             */
+            option_id: string;
+            /**
+             * Bearing Id
+             * Format: uuid
+             */
+            bearing_id: string;
+            /** Bearing Number */
+            bearing_number: string;
+            /** Description */
+            description: string | null;
+            brand: components["schemas"]["BrandCustomerOut"];
+            /** Type */
+            type: string | null;
+            /** City */
+            city: string | null;
+        };
+        /**
+         * SearchFiltersCustomerOut
+         * @description The choices for the brand and city filters, for this search.
+         */
+        SearchFiltersCustomerOut: {
+            /** Brands */
+            brands: components["schemas"]["BrandCustomerOut"][];
+            /** Cities */
+            cities: string[];
+        };
         /** BearingOptionCustomerOut */
         BearingOptionCustomerOut: {
             /**
@@ -609,21 +647,12 @@ export interface components {
             id: string;
             /** Type */
             type: string | null;
+            /** City */
+            city: string | null;
             brand: components["schemas"]["BrandCustomerOut"];
-            supplier: components["schemas"]["SupplierCustomerOut"];
         };
         /** @enum {string} */
         ReplyVia: "email" | "whatsapp";
-        /** SupplierCustomerOut */
-        SupplierCustomerOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Name */
-            name: string;
-        };
     };
     responses: never;
     parameters: never;
@@ -912,10 +941,12 @@ export interface operations {
     search_bearings_api_v1_customer_bearings_get: {
         parameters: {
             query?: {
-                /** @description Bearing number, brand or supplier name */
+                /** @description Bearing number or brand */
                 q?: string | null;
+                /** @description Company (brand) filter */
                 brand_id?: string | null;
-                supplier_id?: string | null;
+                /** @description City filter */
+                city?: string | null;
                 offset?: number;
                 limit?: number;
             };
@@ -931,7 +962,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BearingListCustomerOut"];
+                    "application/json": components["schemas"]["BearingSearchCustomerOut"];
                 };
             };
             /** @description Validation Error */

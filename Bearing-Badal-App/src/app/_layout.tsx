@@ -13,11 +13,9 @@ import { DynaPuff_700Bold } from "@expo-google-fonts/dynapuff/700Bold";
 
 import { theme } from "@/theme/tokens";
 import { Button } from "@/components/button";
-import { DemoProvider, useDemo, demoEnabled } from "@/features/demo/provider";
 import { AuthProvider, useAuth } from "@/features/auth/provider";
 
 function Navigation() {
-  const { signedIn: demoSignedIn } = useDemo();
   const { ready, hasSession, updateRequired, minimumVersion, accessPaused, accessCheckError, recheckAccess, signOut } = useAuth();
   if (!ready) {
     return (
@@ -45,7 +43,7 @@ function Navigation() {
       {!!accessCheckError && <Button title="Sign out" secondary onPress={() => void signOut()} />}
     </View>;
   }
-  const signedIn = hasSession || (demoEnabled && demoSignedIn);
+  const signedIn = hasSession;
   return (
     <Stack
       screenOptions={{
@@ -86,11 +84,9 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
-      <DemoProvider>
-        <AuthProvider>
-          <Navigation />
-        </AuthProvider>
-      </DemoProvider>
+      <AuthProvider>
+        <Navigation />
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

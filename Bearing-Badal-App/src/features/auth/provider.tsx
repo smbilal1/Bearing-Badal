@@ -8,9 +8,8 @@ import {
   useState,
   type PropsWithChildren,
 } from "react";
-import { AppState, Platform } from "react-native";
+import { AppState } from "react-native";
 import Constants from "expo-constants";
-import { demoEnabled } from "@/features/demo/provider";
 import {
   ApiError,
   clearCustomerSession,
@@ -23,6 +22,7 @@ import {
   getAppConfig,
   restoreCustomerSession,
   setCustomerPassword,
+  setSessionInvalidatedHandler,
 } from "./api";
 import type { CustomerProfile } from "./types";
 
@@ -36,6 +36,7 @@ type AuthState = {
   accessCheckError: string;
   accessMessage: string;
   recheckAccess: () => Promise<void>;
+  refreshProfile: () => Promise<boolean>;
   clearAccessMessage: () => void;
   signIn: (email: string, password: string) => Promise<void>;
   signup: (email: string, password: string, phone: string) => Promise<void>;
@@ -52,7 +53,7 @@ type AuthState = {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: PropsWithChildren) {
-  const [ready, setReady] = useState(Platform.OS === "web" || demoEnabled);
+  const [ready, setReady] = useState(false);
   const [hasSession, setHasSession] = useState(false);
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [updateRequired, setUpdateRequired] = useState(false);
@@ -63,13 +64,24 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const accessCheckInFlight = useRef(false);
 
   useEffect(() => {
+    setSessionInvalidatedHandler((reason) => {
+      setHasSession(false);
+      setProfile(null);
+      setAccessPaused(false);
+      setAccessCheckError("");
+      setAccessMessage(
+        reason === "account_disabled"
+          ? "This account is currently disabled. Please contact Bearing Badal."
+          : reason === "trial_expired"
+            ? "Your five-day access window has ended. Once an administrator approves your account, sign in again."
+            : "Your session has ended. Please sign in again.",
+      );
+    });
+    return () => setSessionInvalidatedHandler(null);
+  }, []);
+
+  useEffect(() => {
     let active = true;
-    // The browser preview uses isolated fixtures and does not restore live credentials.
-    if (Platform.OS === "web" || demoEnabled) {
-      return () => {
-        active = false;
-      };
-    }
     void getAppConfig()
       .then(({ min_mobile_version }) => {
         if (!active) return;
@@ -203,6 +215,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
     [finishSignIn],
   );
 
+  const refreshProfile = useCallback(async () => {
+    try {
+      setProfile(await getCustomerProfile());
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await customerLogout();
@@ -216,8 +237,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, []);
 
   const value = useMemo(
-    () => ({ ready, hasSession, profile, updateRequired, minimumVersion, accessPaused, accessCheckError, accessMessage, recheckAccess, clearAccessMessage: () => setAccessMessage(""), signIn, signup, verifySignup: verify, resendSignupCode: resendCode, activate, signOut }),
-    [ready, hasSession, profile, updateRequired, minimumVersion, accessPaused, accessCheckError, accessMessage, recheckAccess, signIn, signup, verify, resendCode, activate, signOut],
+    () => ({ ready, hasSession, profile, updateRequired, minimumVersion, accessPaused, accessCheckError, accessMessage, recheckAccess, refreshProfile, clearAccessMessage: () => setAccessMessage(""), signIn, signup, verifySignup: verify, resendSignupCode: resendCode, activate, signOut }),
+    [ready, hasSession, profile, updateRequired, minimumVersion, accessPaused, accessCheckError, accessMessage, recheckAccess, refreshProfile, signIn, signup, verify, resendCode, activate, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

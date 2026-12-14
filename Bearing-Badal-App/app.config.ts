@@ -8,12 +8,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     throw new Error("APP_ENV must be development, staging or production.");
   }
   const appEnvironment = environment as AppEnvironment;
-  if (
-    appEnvironment !== "development" &&
-    process.env.EXPO_PUBLIC_DEMO_MODE === "true"
-  ) {
-    throw new Error("Demo preview is restricted to development builds.");
-  }
   const suffix = appEnvironment === "production" ? "" : `.${appEnvironment}`;
   const identifier = `${process.env.APP_ID_PREFIX ?? "com.prismify.bearingbadal"}${suffix}`;
   const apiUrl = process.env.EXPO_PUBLIC_API_URL;

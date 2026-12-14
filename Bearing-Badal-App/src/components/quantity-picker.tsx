@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Animated, FlatList, Platform, Pressable, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 
 import { Typography } from "@/components/typography";
-import { validQuantity } from "@/features/demo/fixtures";
+import { validQuantity } from "@/features/customer/api";
 import { theme } from "@/theme/tokens";
 
 const ITEM_WIDTH = 64;

@@ -21,6 +21,7 @@ export default function Imports() {
   const canEdit = user?.role === "admin";
   const [offset, setOffset] = useState(0);
   const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState("");
   const [confirming, setConfirming] = useState<"apply" | "revert" | null>(null);
@@ -37,8 +38,8 @@ export default function Imports() {
   async function upload(file?: File) {
     if (!file) return;
     setError("");
-    if (!/\.(csv|xlsx)$/i.test(file.name)) {
-      setError("Choose a UTF-8 CSV or Excel .xlsx file.");
+    if (!/\.(csv|xlsx|xlsm)$/i.test(file.name)) {
+      setError("Choose a UTF-8 CSV or Excel (.xlsx / .xlsm) file.");
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -119,16 +120,32 @@ export default function Imports() {
       </PageTitle>
       <section className="card">
         <div className="card-body">
-          <label className="upload-zone">
+          <label
+            className={`upload-zone${dragging ? " dragging" : ""}`}
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!uploading) setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              if (!uploading) void upload(event.dataTransfer.files?.[0]);
+            }}
+          >
             <Upload size={27} strokeWidth={1.5} />
             <strong>
-              {uploading ? "Checking your file…" : "Choose your catalogue file"}
+              {uploading
+                ? "Checking your file…"
+                : dragging
+                  ? "Drop your catalogue file here"
+                  : "Drag and drop or choose your catalogue file"}
             </strong>
-            <small>UTF-8 CSV or .xlsx · up to 10 MB · 100,000 rows</small>
+            <small>UTF-8 CSV, .xlsx or .xlsm · up to 10 MB · 100,000 rows</small>
             <input
               aria-label="Catalogue file"
               type="file"
-              accept=".csv,.xlsx"
+              accept=".csv,.xlsx,.xlsm"
               disabled={uploading}
               onChange={(event) => {
                 void upload(event.target.files?.[0]);
@@ -136,15 +153,28 @@ export default function Imports() {
               }}
             />
           </label>
-          <p className="muted" style={{ marginTop: 14, fontSize: 11 }}>
-            Your stock list (Item, Brand, Quantity, Price) uploads as it is:
-            &ldquo;6014-2Z NKE&rdquo; is saved as bearing 6014-2Z of brand NKE.
-            Bearing number (or Item) and brand are required; new brands are
-            created for you. Supplier is optional but must already exist when
-            given. Rows with the same bearing + brand + supplier + type update
-            the existing entry. Blank values keep existing information. Prices
-            are visible only to your team, never to customers.
-          </p>
+          <div className="column-guide">
+            <div>
+              <strong>Required columns</strong>
+              <p>
+                <code>Item</code> (or <code>bearing_number</code>) and{" "}
+                <code>Brand</code>. Trailing brand names like{" "}
+                &ldquo;6014-2Z NKE&rdquo; are cleaned automatically, and new
+                brands are created on apply.
+              </p>
+            </div>
+            <div>
+              <strong>Optional columns</strong>
+              <p>
+                <code>Quantity</code> / <code>stock</code>,{" "}
+                <code>Price</code> / <code>unit_price</code> / <code>rate</code>,{" "}
+                <code>Type</code>, <code>City</code> / <code>location</code>,{" "}
+                <code>Supplier</code>, <code>Description</code>,{" "}
+                <code>Active</code>. Remove extra columns like{" "}
+                <code>Sr No</code> before uploading.
+              </p>
+            </div>
+          </div>
           {error && (
             <p role="alert" className="form-error">
               {error}
@@ -216,6 +246,20 @@ export default function Imports() {
           />
           {detail.data && (
             <>
+              {detail.data.status === "previewed" &&
+                detail.data.rows_error === 0 &&
+                detail.data.rows_ok > 0 && (
+                  <div className="import-banner ready" role="status">
+                    Ready to apply: all {number(detail.data.rows_ok)} rows passed
+                    validation.
+                  </div>
+                )}
+              {detail.data.rows_error > 0 && (
+                <div className="import-banner blocked" role="alert">
+                  {number(detail.data.rows_error)} row(s) have validation errors.
+                  Fix the spreadsheet and upload a new preview before applying.
+                </div>
+              )}
               <DetailGrid
                 items={[
                   ["Status", <Pill key="status" value={detail.data.status} />],
