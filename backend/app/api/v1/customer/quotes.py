@@ -4,7 +4,8 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from app.api.deps import get_current_customer, get_quote_service
+from app.api.deps import get_current_customer, get_email_kicker, get_quote_service
+from app.email_dispatch import EmailKicker
 from app.modules.auth.service import CustomerPrincipal
 from app.modules.quotes.schemas import (
     QuoteCreateIn,
@@ -29,6 +30,7 @@ async def create_quote(
     ),
     principal: CustomerPrincipal = Depends(get_current_customer),
     quotes: QuoteService = Depends(get_quote_service),
+    emails: EmailKicker = Depends(get_email_kicker),
 ) -> QuoteCustomerOut:
     """201 with the new request; the business inbox is emailed with the customer's reply
     choice (`reply_via`: `email` or `whatsapp`).
@@ -51,7 +53,9 @@ async def create_quote(
         order_consent=body.order_consent,
         note=body.note,
     )
-    if not result.created:
+    if result.created:
+        emails.kick()  # the business inbox alert, sent now instead of at the worker's next poll
+    else:
         response.status_code = status.HTTP_200_OK
     return QuoteCustomerOut.model_validate(result.quote)
 

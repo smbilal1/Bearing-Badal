@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import container
 from app.core.config import Settings
 from app.core.exceptions import AccessDeniedError, UnauthenticatedError
+from app.email_dispatch import EmailKicker
 from app.modules.app_config.service import AppConfigService
 from app.modules.auth.service import AdminPrincipal, AuthService, CustomerPrincipal
 from app.modules.auth.signup import SignupService
@@ -52,6 +53,15 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     )
     async with factory() as session:
         yield session
+
+
+_NO_KICKER = EmailKicker(None, batch_size=1)
+
+
+def get_email_kicker(request: Request) -> EmailKicker:
+    """Call kick() after a service has committed outbox emails, to send them now."""
+    kicker: EmailKicker = getattr(request.app.state, "email_kicker", _NO_KICKER)
+    return kicker
 
 
 def get_client_ip(request: Request) -> str:

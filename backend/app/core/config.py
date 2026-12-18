@@ -79,7 +79,12 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: SecretStr = SecretStr("")
 
-    # Workers
+    # The API sends new emails right after the request (app/email_dispatch.py). Off: only the
+    # outbox worker sends them, at its next poll.
+    email_send_immediately: bool = True
+
+    # Workers. With email_send_immediately the poll is only the safety net (retries, sends the
+    # API did not finish), so it can be long, e.g. 600: the database can then scale to zero.
     outbox_poll_interval_seconds: float = 2
     outbox_batch_size: int = 20
     outbox_lease_seconds: int = 300  # must stay well above email_send_timeout_seconds

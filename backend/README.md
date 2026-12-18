@@ -184,10 +184,19 @@ doubling, capped at 1 h, `OUTBOX_MAX_ATTEMPTS` tries). If no inbox is configured
 stored as `failed` with the reason, visible under `GET /api/v1/admin/quotes/{id}/emails`; the
 quote itself is never lost.
 
+**Sent immediately, worker as safety net.** With `EMAIL_SEND_IMMEDIATELY=true` (the default) the
+API sends new emails (quote alerts, sign-up codes) itself, in a background task right after the
+request is answered (`app/email_dispatch.py`). It claims rows with the same lease and `SKIP
+LOCKED` as the worker, so an email is never sent by both. A send that fails, or that a restart
+cut short, stays in the outbox and the worker sends it at its next poll. The worker therefore
+only needs a long `OUTBOX_POLL_INTERVAL_SECONDS` (e.g. `600`), which also lets Neon scale to
+zero when the app is idle. Keep the worker running: it does the retries and housekeeping. With
+`EMAIL_SEND_IMMEDIATELY=false` only the worker sends, so use a short poll (e.g. `2`).
+
 > `EMAIL_PROVIDER=smtp` sends through a mailbox: set `EMAIL_FROM` to the mailbox address and
 > `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`ssl` for 465, `starttls` for 587), `SMTP_USERNAME`,
-> `SMTP_PASSWORD`. `EMAIL_PROVIDER=fake` logs instead of sending; the worker refuses to start
-> with it when `ENV=prod`.
+> `SMTP_PASSWORD`. `EMAIL_PROVIDER=fake` logs instead of sending; the worker and the API refuse
+> to start with it when `ENV=prod`.
 
 ## Auth contract for client apps
 
@@ -206,8 +215,8 @@ quote itself is never lost.
     stop working (401 on the next request, refresh refused).
   - Admins approve with `POST /api/v1/admin/customers/{id}/approve`; find accounts waiting
     with `GET /api/v1/admin/customers?status=trial_expired` (or `status=trial`).
-  - Locally (fake email provider) the code appears in the **outbox worker's log** as the email
-    subject `Your verification code: 123456`, so run `python -m app.workers.outbox_worker`.
+  - Locally (fake email provider) the code appears in the **API's log** as the email subject
+    `Your verification code: 123456` (or the worker's, with `EMAIL_SEND_IMMEDIATELY=false`).
 - Customers created by an admin are approved at once and get a **one-time setup code** (shown
   once to the admin). The app calls `POST /api/v1/customer/auth/set-password` with email +
   setup code + new password and gets a session back.

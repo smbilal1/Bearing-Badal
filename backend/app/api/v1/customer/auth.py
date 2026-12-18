@@ -7,7 +7,14 @@ After the trial, only accounts an admin has approved can log in.
 
 from fastapi import APIRouter, Depends, status
 
-from app.api.deps import get_auth_service, get_client_ip, get_current_customer, get_signup_service
+from app.api.deps import (
+    get_auth_service,
+    get_client_ip,
+    get_current_customer,
+    get_email_kicker,
+    get_signup_service,
+)
+from app.email_dispatch import EmailKicker
 from app.modules.auth.schemas import (
     CustomerLoginIn,
     RefreshIn,
@@ -29,6 +36,7 @@ async def signup(
     body: SignupIn,
     signups: SignupService = Depends(get_signup_service),
     client_ip: str = Depends(get_client_ip),
+    emails: EmailKicker = Depends(get_email_kicker),
 ) -> SignupAcceptedOut:
     """Emails a 6-digit verification code. The answer is the same whether or not the email
     already has an account (an existing account gets no code), so it cannot be used to find
@@ -37,6 +45,7 @@ async def signup(
     await signups.signup(
         email=body.email, phone=body.phone, password=body.password, client_ip=client_ip
     )
+    emails.kick()  # in the background, also when no code was queued: timing reveals nothing
     return SignupAcceptedOut(code_expires_in_seconds=signups.code_ttl_seconds)
 
 
@@ -57,10 +66,12 @@ async def resend_code(
     body: ResendCodeIn,
     signups: SignupService = Depends(get_signup_service),
     client_ip: str = Depends(get_client_ip),
+    emails: EmailKicker = Depends(get_email_kicker),
 ) -> SignupAcceptedOut:
     """A new code for a sign-up that is not verified yet (at most once a minute). Same answer
     whether or not such a sign-up exists."""
     await signups.resend(email=body.email, client_ip=client_ip)
+    emails.kick()
     return SignupAcceptedOut(code_expires_in_seconds=signups.code_ttl_seconds)
 
 

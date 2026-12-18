@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import container
 from app.api.errors import register_exception_handlers
 from app.api.health import router as health_router
 from app.api.middleware import RequestIdMiddleware
@@ -15,6 +17,20 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.engine import create_engine, wait_for_db, warm_pool
 from app.db.session import create_read_sessionmaker, create_sessionmaker
+from app.email_dispatch import EmailKicker, dispatch_emails
+
+
+def build_email_kicker(
+    settings: Settings, sessionmaker: async_sessionmaker[AsyncSession]
+) -> EmailKicker:
+    if not settings.email_send_immediately:
+        return EmailKicker(None, batch_size=settings.outbox_batch_size)
+    sender = container.build_email_sender(settings)  # fails fast on a bad provider config
+
+    async def dispatch() -> int:
+        return await dispatch_emails(sessionmaker, settings, sender, source="api")
+
+    return EmailKicker(dispatch, batch_size=settings.outbox_batch_size)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -32,6 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = engine
         app.state.sessionmaker = create_sessionmaker(engine)
         app.state.read_sessionmaker = create_read_sessionmaker(engine)
+        app.state.email_kicker = build_email_kicker(settings, app.state.sessionmaker)
         ready = await wait_for_db(
             engine,
             retries=settings.db_connect_retries,
@@ -46,6 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if warming is not None and not warming.done():
                 warming.cancel()
+            await app.state.email_kicker.aclose(settings.email_send_timeout_seconds)
             await engine.dispose()
 
     docs_enabled = not settings.is_prod  # NFR-B7: OpenAPI docs outside prod only

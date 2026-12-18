@@ -1,7 +1,9 @@
 """Outbox worker entry point. Run with: python -m app.workers.outbox_worker
 
-Runs housekeeping (purging expired rate-limit windows) every housekeeping interval.
-Claiming and sending outbox rows is added in B4 (DATABASE.md §6).
+Sends queued outbox emails every OUTBOX_POLL_INTERVAL_SECONDS (DATABASE.md §6) and runs
+housekeeping (purging expired rate-limit windows) every housekeeping interval. The API sends new
+emails immediately (app/email_dispatch.py); this poll is the safety net that retries failures and
+picks up anything the API did not finish.
 """
 
 import asyncio
@@ -14,11 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import container
 from app.core.clock import utcnow
-from app.core.config import Settings, get_settings
+from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.engine import create_engine, wait_for_db
 from app.db.session import create_sessionmaker
-from app.integrations.email.base import EmailSender
+from app.email_dispatch import dispatch_emails
 from app.modules.customers.repository import PendingSignupRepository
 from app.modules.rate_limit.repository import RateLimitRepository
 
@@ -36,28 +38,6 @@ async def housekeeping(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         log.info("housekeeping.done", rate_limit_rows_purged=purged, pending_signups_purged=signups)
     except Exception as exc:  # keep the worker alive; try again next interval
         log.warning("housekeeping.failed", error=type(exc).__name__)
-
-
-async def dispatch_emails(
-    sessionmaker: async_sessionmaker[AsyncSession], settings: Settings, email: EmailSender
-) -> int:
-    """Sends one batch; returns how many rows were claimed (a full batch means: go again)."""
-    try:
-        async with sessionmaker() as session:
-            dispatcher = container.build_outbox_dispatcher(session, settings, email)
-            result = await dispatcher.dispatch_email_batch()
-        if result.claimed:
-            log.info(
-                "outbox.batch",
-                claimed=result.claimed,
-                sent=result.sent,
-                retried=result.retried,
-                failed=len(result.failed),
-            )
-        return result.claimed
-    except Exception as exc:  # keep the worker alive; leases make a retry safe
-        log.warning("outbox.batch_failed", error=type(exc).__name__)
-        return 0
 
 
 async def run(stop: asyncio.Event) -> None:

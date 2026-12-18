@@ -84,7 +84,7 @@ One generic `outbox` table carries all outbound work, with a `channel` column (`
 
 `QuoteService.create_quote()` in **one transaction**: insert quote → insert status history → insert one `outbox` row: the email to the business inbox (changed 2026-10-25; supplier emails are no longer sent). WhatsApp replies are queued the same way (§5.3).
 
-The worker claims rows with `FOR UPDATE SKIP LOCKED` and a **lease** (`status='sending'`, `locked_until`), sends via the matching adapter outside any DB transaction, then marks `sent` or reschedules with exponential backoff. Expired leases are reclaimed, so a worker crash mid-send cannot leave a row stuck. Admin resend resets the existing row. Result: at-least-once delivery, no lost quotes if a provider is down, safe with multiple worker instances.
+The worker claims rows with `FOR UPDATE SKIP LOCKED` and a **lease** (`status='sending'`, `locked_until`), sends via the matching adapter outside any DB transaction, then marks `sent` or reschedules with exponential backoff. Expired leases are reclaimed, so a worker crash mid-send cannot leave a row stuck. Admin resend resets the existing row. Result: at-least-once delivery, no lost quotes if a provider is down, safe with multiple worker instances. The API also sends new email rows itself, right after answering the request, through the same claim (`app/email_dispatch.py`); the worker's poll is then the safety net for retries and interrupted sends, and can be long (changed 2026-12-18).
 
 ### 4.5 Adapter (Ports & Adapters at the edges)
 Interfaces in `integrations/`; concrete providers behind them:
@@ -147,7 +147,7 @@ No mapping ever includes stock values or internals (BR-1).
 1. Router (or WhatsApp confirm step) calls `QuoteService.create_quote(customer, option_id, qty, idempotency_key, channel)`.
 2. Re-check availability server-side (FR-Q-2); apply Q2 policy if unavailable.
 3. In one transaction: quote + history + outbox rows. Commit.
-4. Return reference (e.g. `QR-000123`). Worker emails asynchronously.
+4. Return reference (e.g. `QR-000123`). The API then sends the email in the background; the worker retries if that fails.
 
 ### 5.3 WhatsApp inbound message
 1. Webhook verifies `X-Hub-Signature-256`; returns `200` immediately.

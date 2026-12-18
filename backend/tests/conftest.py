@@ -23,6 +23,9 @@ def make_settings(**overrides: Any) -> Settings:
         "db_connect_timeout_seconds": 1,
         "log_level": "WARNING",
         "token_hash_pepper": "test-pepper",
+        # No background sends against the unreachable database; tests that cover sending
+        # now turn it on (tests/unit/test_email_kicker.py).
+        "email_send_immediately": False,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
