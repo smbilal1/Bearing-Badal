@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, createWriteStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { mockBackend } from "./mock-backend.mjs";
+import { mockBackend, RESET_TOKEN } from "./mock-backend.mjs";
 
 const appPort = Number(process.env.TEST_PORT ?? 3101);
 const backendPort = appPort + 1;
@@ -75,12 +75,51 @@ try {
     page.getByRole("heading", { name: "Welcome back." }),
   ).toBeVisible();
   await page.screenshot({ path: ".qa/login.png", fullPage: true });
+
+  // Forgot password: request a link, then use it (an unknown link is refused).
+  await page.getByRole("link", { name: "Forgot password?" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Forgot password?" }),
+  ).toBeVisible();
+  await page.getByLabel("Email address").fill("admin@bearing.test");
+  await page.getByRole("button", { name: "Send reset link" }).click();
+  await expect(page.locator(".success-tick")).toContainText("Check your email");
+  expect(fixture.state.resetRequests).toEqual(["admin@bearing.test"]);
+  await page.screenshot({ path: ".qa/forgot-sent.png", fullPage: true });
+  await page.goto(`${origin}/reset-password?token=not-a-real-reset-token-0000`);
+  await page.getByLabel("New password", { exact: true }).fill("fresh password 22");
+  await page
+    .getByLabel("Repeat password", { exact: true })
+    .fill("fresh password 22");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.getByRole("heading", { name: "Link expired" })).toBeVisible();
+  await page.goto(`${origin}/reset-password?token=${RESET_TOKEN}`);
+  await page.getByLabel("New password", { exact: true }).fill("fresh password 22");
+  await page
+    .getByLabel("Repeat password", { exact: true })
+    .fill("different password");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.locator(".form-error")).toContainText("do not match");
+  await page
+    .getByLabel("Repeat password", { exact: true })
+    .fill("fresh password 22");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.locator(".success-tick")).toContainText("Password updated");
+  expect(fixture.state.passwordResets).toEqual(["fresh password 22"]);
+  await page.waitForTimeout(1600); // let the tick animation finish for the screenshot
+  await page.screenshot({ path: ".qa/reset-done.png", fullPage: true });
+  await page.getByRole("link", { name: "Go to sign in" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Welcome back." }),
+  ).toBeVisible();
+
   async function login(email) {
     await page.getByLabel("Email address").fill(email);
     await page
       .getByLabel("Password", { exact: true })
       .fill("portal-test-password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.locator(".success-tick")).toContainText("Welcome back,");
     await expect(
       page.getByRole("heading", { name: /Good to see you/ }),
     ).toBeVisible();
@@ -332,6 +371,28 @@ try {
     .getByRole("button", { name: "Confirm", exact: true })
     .click();
   await expect.poll(() => fixture.state.version).toBe("1.1.0");
+
+  // Settings > Change password: needs the current password.
+  await page.getByLabel("Current password", { exact: true }).fill("wrong one!!");
+  await page.getByLabel("New password", { exact: true }).fill("newer password 33");
+  await page
+    .getByLabel("Repeat new password", { exact: true })
+    .fill("newer password 33");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.locator(".form-error")).toContainText(
+    "current password is incorrect",
+  );
+  await page
+    .getByLabel("Current password", { exact: true })
+    .fill("portal-test-password");
+  await page.getByRole("button", { name: "Update password" }).click();
+  await expect(page.locator(".success-tick")).toContainText("Password changed");
+  expect(fixture.state.passwordChanges).toEqual([
+    { role: "admin", password: "newer password 33" },
+  ]);
+  await page.waitForTimeout(1600);
+  await page.screenshot({ path: ".qa/password-changed.png", fullPage: true });
+  await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Open navigation" }).click();
   await page.getByRole("link", { name: "Customers", exact: true }).click();
@@ -375,7 +436,7 @@ try {
   ).toBeVisible();
   expect(errors).toEqual([]);
   console.log(
-    "Admin portal passed: auth and rotation, cookie/CSRF security, role enforcement, approvals/setup codes, catalogue/stock edits, request status/history, paginated CSV, import preview/apply/revert, settings and mobile navigation.",
+    "Admin portal passed: auth and rotation, forgot/reset/change password with success tick, cookie/CSRF security, role enforcement, approvals/setup codes, catalogue/stock edits, request status/history, paginated CSV, import preview/apply/revert, settings and mobile navigation.",
   );
 } finally {
   await browser?.close();

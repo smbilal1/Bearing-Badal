@@ -10,6 +10,7 @@ import {
   PageTitle,
   mutate,
 } from "@/components/ui";
+import { ChangePassword } from "@/features/change-password";
 import { useQuery } from "@/lib/api";
 
 export default function Settings() {
@@ -24,7 +25,7 @@ export default function Settings() {
       <PageTitle
         eyebrow="WORKSPACE SETTINGS"
         title="The essentials, in place."
-        subtitle="Manage the minimum supported mobile version and review your admin access."
+        subtitle="Manage the minimum supported mobile version, review your admin access and change your password."
       />
       <div className="dashboard-grid">
         <section className="card">
@@ -105,6 +106,7 @@ export default function Settings() {
             </p>
           </div>
         </section>
+        <ChangePassword />
       </div>
       {pending && (
         <Confirm

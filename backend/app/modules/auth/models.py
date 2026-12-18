@@ -52,3 +52,19 @@ class AuthSession(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("auth_sessions.id", ondelete="RESTRICT")
     )
+
+
+class AdminPasswordReset(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """A "forgot password" link emailed to an admin. Only HMAC-SHA256(pepper, token) is stored,
+    so the link cannot be rebuilt from the database. One-time: used_at is set when the password
+    is changed, and on every older open link when a new one is requested."""
+
+    __tablename__ = "admin_password_resets"
+
+    admin_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("admins.id", ondelete="RESTRICT"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(Text, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_ip: Mapped[str | None] = mapped_column(Text)

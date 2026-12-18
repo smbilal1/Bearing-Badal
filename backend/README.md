@@ -231,6 +231,23 @@ zero when the app is idle. Keep the worker running: it does the retries and hous
 - Errors are always `{"code", "message"}`; branch on `code` (e.g. `invalid_credentials`,
   `too_many_attempts`, `account_disabled`, `trial_expired`, `invalid_code`, `invalid_session`).
 
+### Admin password reset and change
+
+- `POST /api/v1/admin/auth/forgot-password` `{email}` returns `202` with the same message
+  whether or not the email belongs to an active admin. A real admin gets an email with a link
+  to `{ADMIN_PORTAL_URL}/reset-password?token=…`, valid `ADMIN_PASSWORD_RESET_TTL_MINUTES`
+  (30). A new request cancels the older links. Limits: 3 a hour per email (extra requests are
+  silently ignored) and 10 a hour per IP (`429 too_many_attempts`).
+- `POST /api/v1/admin/auth/reset-password` `{token, new_password}` returns `204`. The link
+  works once; a used, expired or unknown link gives `422 invalid_reset_link`. On success all of
+  that admin's sessions are signed out and their login lockout is cleared.
+- `POST /api/v1/admin/auth/change-password` `{current_password, new_password}` (signed in)
+  returns `204`. Wrong current password: `422 wrong_password` (counts towards the login
+  lockout); same as the old one: `422 same_password`. Other sessions are signed out; the
+  current one stays.
+- Only a hash of each reset token is stored (`admin_password_resets`, migration 0010); the
+  worker deletes links a day after they expire.
+
 ## Checks
 
 ```sh

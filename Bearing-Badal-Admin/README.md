@@ -43,6 +43,12 @@ The CLI prompts for a password of at least 10 characters. Use that email and pas
 the portal. Add `--role staff` to create a staff account instead. The customer demo login
 does not grant access to this portal.
 
+**Forgot password?** on the sign-in page emails a reset link (valid 30 minutes) to the admin's
+address. The link opens `/reset-password`, where the new password is entered twice. The
+backend builds the link from its `ADMIN_PORTAL_URL` setting, so set that to this portal's
+address. Signed-in admins and staff can change their password in **App settings**; this needs
+the current password. A successful sign-in, reset or change shows an animated tick.
+
 ## Available workflows
 
 | Area | Features |
@@ -55,7 +61,7 @@ does not grant access to this portal.
 | Quotes | Search and filter by internal status, customer, supplier, source, reply preference, order/quote type and date; details, status history and email delivery; manual email/WhatsApp reply links; valid status transitions and notes. |
 | CSV export | All matching quote pages, up to 10,000 rows; sanitised spreadsheet formula prefixes. Narrow filters for larger exports. |
 | Imports | CSV template; CSV/XLSX upload validation; row errors and downloadable report; explicit preview/apply/revert steps and history. Backend enforces validation, transactions and latest-import-only reversal. |
-| App settings | Read/change the minimum supported mobile version, with confirmation before forcing updates. |
+| App settings | Read/change the minimum supported mobile version, with confirmation before forcing updates; change your own password (current password required). |
 
 Administrators can manage all supported resources. Staff can view customers/catalogue and
 manage quote requests. Editing, approvals, imports and configuration writes are restricted
@@ -67,6 +73,8 @@ by the backend as well as the UI. There is no permanent-delete action.
 | --- | --- |
 | `src/app/layout.tsx`, `globals.css` | Local fonts, common session provider, responsive layout and the shared visual theme. |
 | `src/app/login/page.tsx` | Separate email/password admin login; there is no public signup. |
+| `src/app/forgot-password/`, `src/app/reset-password/`, `src/features/reset-password.tsx` | Request a reset link by email; set a new password from the link. The proxy forwards only these two public calls, with a field whitelist and size limit. |
+| `src/features/change-password.tsx`, `src/components/success-tick.tsx` | Settings password change; the animated success tick used after sign-in, reset and change. |
 | `src/app/(workspace)/layout.tsx` | Wraps authenticated pages in the navigation shell. |
 | `src/components/shell.tsx`, `brand.tsx` | Desktop sidebar, mobile navigation, profile/logout and the Bearing Badal wordmark. |
 | `src/components/session.tsx` | Loads the verified backend profile, handles session expiry/logout and shows operation feedback. |

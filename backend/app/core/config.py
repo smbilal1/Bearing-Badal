@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     login_lockout_minutes: int = 15
     setup_code_ttl_days: int = 7
 
+    # Admin "forgot password": the emailed link opens {admin_portal_url}/reset-password.
+    admin_portal_url: str = "http://localhost:3000"
+    admin_password_reset_ttl_minutes: int = 30
+    admin_password_resets_per_email_per_hour: int = 3
+    admin_password_resets_per_ip_per_hour: int = 10
+
     # Self sign-up: email code, then a trial until an admin approves the account.
     trial_days: int = 5
     signup_code_ttl_minutes: int = 10
@@ -108,6 +114,21 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_test_code_is_unset(cls, value: object) -> object:
         return None if value == "" else value
+
+    @field_validator("admin_portal_url")
+    @classmethod
+    def _portal_url_is_an_origin(cls, value: str) -> str:
+        url = value.strip().rstrip("/")
+        scheme, _, rest = url.partition("://")
+        if scheme not in ("http", "https") or not rest or "/" in rest or "@" in rest:
+            raise ValueError("ADMIN_PORTAL_URL must be an origin such as https://admin.example.com")
+        return url
+
+    @model_validator(mode="after")
+    def _prod_portal_url_is_https(self) -> "Settings":
+        if self.is_prod and not self.admin_portal_url.startswith("https://"):
+            raise ValueError("ADMIN_PORTAL_URL must use https in prod (it is emailed in links).")
+        return self
 
     @model_validator(mode="after")
     def _test_code_is_dev_only(self) -> "Settings":

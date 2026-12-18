@@ -13,7 +13,8 @@ import type { Admin } from "@/lib/types";
 const Context = createContext<{
   user: Admin | null;
   loading: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
+  /** Signs in and returns the admin; the caller decides where to go next. */
+  signIn: (email: string, password: string) => Promise<Admin>;
   signOut: () => Promise<void>;
   notify: (message: string) => void;
 } | null>(null);
@@ -55,13 +56,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         loading,
         notify: setToast,
         signIn: async (email, password) => {
-          setUser(
-            await api<Admin>("auth/login", {
-              method: "POST",
-              body: JSON.stringify({ email, password }),
-            }),
-          );
-          router.replace("/overview");
+          const admin = await api<Admin>("auth/login", {
+            method: "POST",
+            body: JSON.stringify({ email, password }),
+          });
+          setUser(admin);
+          return admin;
         },
         signOut: async () => {
           try {

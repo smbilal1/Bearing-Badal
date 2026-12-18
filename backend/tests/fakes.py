@@ -15,10 +15,15 @@ from app.core.exceptions import ConflictError
 from app.integrations.email.fake import FakeEmailSender
 from app.modules.app_config.repository import AppSettingRepository
 from app.modules.app_config.service import AppConfigService
+from app.modules.auth.admin_reset import AdminPasswordResetService, AdminResetPolicy
 from app.modules.auth.admin_service import AdminAccountService
-from app.modules.auth.models import Admin, AuthSession
+from app.modules.auth.models import Admin, AdminPasswordReset, AuthSession
 from app.modules.auth.passwords import PasswordHasher
-from app.modules.auth.repository import AdminRepository, AuthSessionRepository
+from app.modules.auth.repository import (
+    AdminPasswordResetRepository,
+    AdminRepository,
+    AuthSessionRepository,
+)
 from app.modules.auth.service import AuthPolicy, AuthService
 from app.modules.auth.signup import SignupPolicy, SignupService
 from app.modules.auth.tokens import TokenHasher
@@ -287,6 +292,35 @@ class FakeAuthSessionRepository(AuthSessionRepository):
             if s.customer_id == customer_id and s.revoked_at is None:
                 s.revoked_at = now
 
+    async def revoke_all_for_admin(
+        self, admin_id: uuid.UUID, now: datetime, *, keep_family_id: uuid.UUID | None = None
+    ) -> None:
+        for s in self.rows.values():
+            if s.admin_id == admin_id and s.revoked_at is None and s.family_id != keep_family_id:
+                s.revoked_at = now
+
+
+class FakeAdminPasswordResetRepository(AdminPasswordResetRepository):
+    def __init__(self) -> None:
+        self.rows: dict[uuid.UUID, AdminPasswordReset] = {}
+
+    async def add(self, reset: AdminPasswordReset) -> None:
+        self.rows[reset.id] = reset
+
+    async def get_by_token_hash_for_update(self, token_hash: str) -> AdminPasswordReset | None:
+        return next((r for r in self.rows.values() if r.token_hash == token_hash), None)
+
+    async def close_open_for_admin(self, admin_id: uuid.UUID, now: datetime) -> None:
+        for r in self.rows.values():
+            if r.admin_id == admin_id and r.used_at is None:
+                r.used_at = now
+
+    async def purge_expired(self, before: datetime) -> int:
+        expired = [k for k, r in self.rows.items() if r.expires_at < before]
+        for key in expired:
+            del self.rows[key]
+        return len(expired)
+
 
 class FakeAppSettingRepository(AppSettingRepository):
     def __init__(self) -> None:
@@ -323,6 +357,17 @@ class World:
     policy: AuthPolicy = TEST_POLICY
     tokens: TokenHasher = field(default_factory=lambda: TokenHasher("test-pepper"))
     sessions: FakeAuthSessionRepository = field(init=False)
+    admin_resets: FakeAdminPasswordResetRepository = field(
+        default_factory=FakeAdminPasswordResetRepository
+    )
+    admin_reset_policy: AdminResetPolicy = field(
+        default_factory=lambda: AdminResetPolicy(
+            portal_url="https://admin.example.com",
+            link_ttl=timedelta(minutes=30),
+            per_email_per_hour=3,
+            per_ip_per_hour=10,
+        )
+    )
 
     def __post_init__(self) -> None:
         self.sessions = FakeAuthSessionRepository(self.customers, self.admins)
@@ -367,6 +412,31 @@ class World:
             policy=self.signup_policy,
             clock=self.clock,
         )
+
+    def admin_password_reset_service(self) -> AdminPasswordResetService:
+        return AdminPasswordResetService(
+            uow=self.uow,
+            admins=self.admins,
+            resets=self.admin_resets,
+            sessions=self.sessions,
+            outbox=FakeOutboxRepository(self.quotes),
+            limiter=RateLimiter(self.rate_limits, clock=self.clock),
+            passwords=FAST_PASSWORDS,
+            tokens=self.tokens,
+            policy=self.admin_reset_policy,
+            clock=self.clock,
+        )
+
+    def last_admin_reset_link(self, email: str) -> str:
+        """The link from the newest reset email to this address, as the admin clicks it."""
+        messages = [
+            m
+            for m in self.quotes.outbox.values()
+            if m.kind == "admin_password_reset" and m.payload["to"] == [email.lower()]
+        ]
+        newest = max(messages, key=lambda m: m.created_at)
+        body = str(newest.payload["body_text"])
+        return next(word for word in body.split() if word.startswith("https://"))
 
     def admin_account_service(self) -> AdminAccountService:
         return AdminAccountService(

@@ -29,7 +29,10 @@ export async function api<T>(
   const method = (options.method ?? "GET").toUpperCase();
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    if (response.status === 401 && path !== "auth/login")
+    // A signed-in request whose session ended: back to the login page. Not for auth/*:
+    // the start-up session check, login and the forgot/reset password pages work signed
+    // out (the workspace shell sends signed-out visitors to /login itself).
+    if (response.status === 401 && !path.startsWith("auth/"))
       window.dispatchEvent(new Event("admin:unauthorized"));
     const detail = Array.isArray(error.detail)
       ? error.detail.map((item: { msg?: string }) => item.msg).join(". ")

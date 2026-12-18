@@ -2,6 +2,9 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 
+/** The token of the one valid "forgot password" link in these fixtures. */
+export const RESET_TOKEN = "valid-reset-token-for-portal-tests";
+
 export async function mockBackend(port) {
   const now = new Date().toISOString();
   const stamp = { created_at: now, updated_at: now };
@@ -121,6 +124,9 @@ export async function mockBackend(port) {
     quotes,
     imports,
     refreshCount: 0,
+    resetRequests: [],
+    passwordResets: [],
+    passwordChanges: [],
     replayCount: 0,
     version: "0.1.0",
     mutations: [],
@@ -202,6 +208,29 @@ export async function mockBackend(port) {
         tokens(body.email.startsWith("staff") ? "staff" : "admin", true),
       );
     }
+    if (path === "auth/forgot-password") {
+      state.resetRequests.push(body.email);
+      return reply(
+        {
+          message:
+            "If this email belongs to an admin account, a reset link has been sent to it.",
+        },
+        202,
+      );
+    }
+    if (path === "auth/reset-password") {
+      if (body.token !== RESET_TOKEN)
+        return reply(
+          {
+            code: "invalid_reset_link",
+            message:
+              "This reset link is invalid or has expired. Please request a new one.",
+          },
+          422,
+        );
+      state.passwordResets.push(body.new_password);
+      return reply(null, 204);
+    }
     if (path === "auth/refresh") {
       state.refreshCount++;
       const role = refreshes.get(body.refresh_token);
@@ -232,6 +261,18 @@ export async function mockBackend(port) {
       });
     if (path === "auth/logout") {
       sessions.delete(req.headers.authorization?.replace("Bearer ", ""));
+      return reply(null, 204);
+    }
+    if (path === "auth/change-password") {
+      if (body.current_password !== "portal-test-password")
+        return reply(
+          {
+            code: "wrong_password",
+            message: "Your current password is incorrect.",
+          },
+          422,
+        );
+      state.passwordChanges.push({ role, password: body.new_password });
       return reply(null, 204);
     }
     if (

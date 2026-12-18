@@ -97,9 +97,11 @@ def _layout(
     badge: str | None = None,
     code: str | None = None,
     code_note: str | None = None,
+    action: tuple[str, str] | None = None,
 ) -> str:
-    """The full HTML document: brand header, white card, optional badge and large code box,
-    the detail rows, and a footer. Every value is escaped here."""
+    """The full HTML document: brand header, white card, optional badge, large code box or
+    action button (label, https URL), the detail rows, and a footer. Every value is escaped
+    here."""
     badge_html = (
         f"<div style='display:inline-block;background:{_PRIMARY_SOFT};color:{_PRIMARY};"
         f"font-size:12px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;"
@@ -120,6 +122,20 @@ def _layout(
             f"<div style='font-family:Consolas,Menlo,monospace;font-size:34px;font-weight:700;"
             f"letter-spacing:10px;color:{_PRIMARY};padding-left:10px'>{escape(code)}</div>"
             f"{note}</div>"
+        )
+    action_html = ""
+    if action:
+        label, url = action
+        href = escape(url, quote=True)
+        action_html = (
+            f"<table role='presentation' cellpadding='0' cellspacing='0' style='margin:24px 0 8px'>"
+            f"<tr><td style='background:{_PRIMARY};border-radius:10px'>"
+            f"<a href='{href}' style='display:inline-block;padding:13px 26px;color:#ffffff;"
+            f"font-size:15px;font-weight:700;text-decoration:none'>{escape(label)}</a>"
+            f"</td></tr></table>"
+            f"<div style='color:{_MUTED};font-size:12px;line-height:1.5;word-break:break-all'>"
+            f"Button not working? Copy this link into your browser:<br>"
+            f"<a href='{href}' style='color:{_PRIMARY}'>{escape(url)}</a></div>"
         )
     rows_html = _detail_rows_html(rows) if rows else ""
     outro_html = (
@@ -149,7 +165,7 @@ def _layout(
         f"<h1 style='margin:0 0 12px;font-size:22px;line-height:1.3;color:{_INK}'>"
         f"{escape(title)}</h1>"
         f"<p style='margin:0;color:{_INK};font-size:15px;line-height:1.6'>{escape(intro)}</p>"
-        f"{code_html}{rows_html}{outro_html}"
+        f"{code_html}{action_html}{rows_html}{outro_html}"
         f"</td></tr>"
         f"<tr><td style='padding:16px 4px 0;color:{_MUTED};font-size:12px;line-height:1.5;"
         f"text-align:center'>{BRAND_NAME} · This is an automated message, please do not reply "
@@ -263,6 +279,40 @@ def signup_code_email(*, to: str, code: str, valid_minutes: int) -> dict[str, An
         to=[to],
         cc=[],
         subject=f"Your verification code: {code}",
+        body_text=body_text,
+        body_html=body_html,
+    )
+
+
+def admin_password_reset_email(
+    *, to: str, name: str, link: str, valid_minutes: int
+) -> dict[str, Any]:
+    """The admin "forgot password" link. The link opens the portal's reset page; it works once
+    and expires after valid_minutes."""
+    intro = (
+        f"Hello {_one_line(name)}, we received a request to reset the password for your "
+        f"{BRAND_NAME} admin account. Click the button below to choose a new password."
+    )
+    outro = (
+        f"This link works once and expires in {valid_minutes} minutes. If you did not ask to "
+        "reset your password, you can ignore this email: your password stays the same."
+    )
+    body_text = _text_body(
+        intro, [("Reset link", link), ("Valid for", f"{valid_minutes} minutes")], outro
+    )
+    body_html = _layout(
+        title="Reset your password",
+        preheader=f"Choose a new password for your admin account. The link is valid for "
+        f"{valid_minutes} minutes.",
+        intro=intro,
+        rows=[],
+        outro=outro,
+        action=("Reset password", link),
+    )
+    return _payload(
+        to=[to],
+        cc=[],
+        subject=f"Reset your {BRAND_NAME} admin password",
         body_text=body_text,
         body_html=body_html,
     )

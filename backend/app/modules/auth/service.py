@@ -48,6 +48,8 @@ INVALID_SETUP_CODE = "Invalid email or setup code."
 INVALID_SESSION = "Your session has expired. Please log in again."
 INVALID_TOKEN = "Invalid or expired access token."  # noqa: S105 (message, not a secret)
 TOO_MANY_ATTEMPTS = "Too many failed attempts. Please try again later."
+WRONG_CURRENT_PASSWORD = "Your current password is incorrect."  # noqa: S105 (message)
+SAME_PASSWORD = "The new password must be different from the current one."  # noqa: S105
 ACCOUNT_DISABLED = "This account is disabled. Please contact us."
 TRIAL_EXPIRED = (
     "Your free trial has ended and your account is waiting for approval. Please contact us."
@@ -244,6 +246,36 @@ class AuthService:
             family_id=auth_session.family_id,
             role=admin.role,
         )
+
+    async def change_admin_password(
+        self,
+        principal: AdminPrincipal,
+        *,
+        current_password: str,
+        new_password: str,
+        client_ip: str,
+    ) -> None:
+        """Settings > Change password. Needs the current password; wrong tries count toward
+        the same lockout as failed logins. Other devices are signed out; this one stays in."""
+        admin = await self.admins.get(principal.admin_id)
+        if admin is None or not admin.is_active:
+            raise UnauthenticatedError(INVALID_TOKEN, code="invalid_token")
+        subject = f"admin:{admin.email.strip().lower()}"
+        await self._ensure_not_locked(subject, client_ip)
+        if not await self.passwords.verify(admin.password_hash, current_password):
+            await self._record_failure(subject, client_ip)
+            # 422, not 401: the session is fine, only the typed password is wrong.
+            raise InvalidInputError(WRONG_CURRENT_PASSWORD, code="wrong_password")
+        validate_new_password(new_password)
+        if await self.passwords.verify(admin.password_hash, new_password):
+            raise InvalidInputError(SAME_PASSWORD, code="same_password")
+        admin.password_hash = await self.passwords.hash(new_password)
+        await self.sessions.revoke_all_for_admin(
+            admin.id, self.clock(), keep_family_id=principal.family_id
+        )
+        await self.limiter.reset(self._user_key(subject))
+        await self.uow.commit()
+        log.info("admin.password_changed", admin_id=str(admin.id))
 
     async def get_admin_profile(self, admin_id: uuid.UUID) -> Admin:
         admin = await self.admins.get(admin_id)

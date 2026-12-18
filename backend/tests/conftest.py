@@ -26,6 +26,7 @@ def make_settings(**overrides: Any) -> Settings:
         # No background sends against the unreachable database; tests that cover sending
         # now turn it on (tests/unit/test_email_kicker.py).
         "email_send_immediately": False,
+        "admin_portal_url": "https://admin.example.com",
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)

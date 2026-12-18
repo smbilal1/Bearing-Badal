@@ -15,6 +15,7 @@ from app.core.config import Settings
 from app.core.exceptions import AccessDeniedError, UnauthenticatedError
 from app.email_dispatch import EmailKicker
 from app.modules.app_config.service import AppConfigService
+from app.modules.auth.admin_reset import AdminPasswordResetService
 from app.modules.auth.service import AdminPrincipal, AuthService, CustomerPrincipal
 from app.modules.auth.signup import SignupService
 from app.modules.availability.service import AvailabilityService
@@ -83,6 +84,12 @@ def get_signup_service(
     session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_app_settings)
 ) -> SignupService:
     return container.build_signup_service(session, settings)
+
+
+def get_admin_password_reset_service(
+    session: AsyncSession = Depends(get_session), settings: Settings = Depends(get_app_settings)
+) -> AdminPasswordResetService:
+    return container.build_admin_password_reset_service(session, settings)
 
 
 def get_customer_service(session: AsyncSession = Depends(get_session)) -> CustomerService:

@@ -141,6 +141,8 @@ function allowed(path: string, method: string) {
     return true;
   // Data entry form: one stock-list row (creates or updates an option).
   if (method === "POST" && path === "catalog-entries") return true;
+  // Settings > Change password (the backend checks the current password).
+  if (method === "POST" && path === "auth/change-password") return true;
   if (method === "PUT" && path === "app-config") return true;
   if (
     ["GET", "PATCH"].includes(method) &&
@@ -186,6 +188,12 @@ function allowed(path: string, method: string) {
   );
 }
 
+/** Signed-out auth calls and the only body fields passed on to the backend. */
+const PUBLIC_AUTH: Record<string, string[]> = {
+  "auth/forgot-password": ["email"],
+  "auth/reset-password": ["token", "new_password"],
+};
+
 export async function handle(request: NextRequest, segments: string[]) {
   let logout = false;
   try {
@@ -202,6 +210,42 @@ export async function handle(request: NextRequest, segments: string[]) {
         );
     }
     const path = segments.join("/");
+    const publicFields = Object.hasOwn(PUBLIC_AUTH, path)
+      ? PUBLIC_AUTH[path]
+      : undefined;
+    if (publicFields && request.method === "POST") {
+      // Forgot / reset password: signed out, so no session cookie is read or set.
+      if (Number(request.headers.get("content-length") ?? 0) > 10000)
+        throw new PortalError(413, "This request is too large.");
+      const body = (await request.json()) as Record<string, unknown>;
+      const forwarded: Record<string, string> = {};
+      for (const field of publicFields) {
+        const value = body[field];
+        if (typeof value !== "string" || value.length > 1024)
+          throw new PortalError(422, "Fill in every field.");
+        forwarded[field] = value;
+      }
+      // nginx sets X-Real-IP; pass it on so the backend's per-IP limit counts the visitor,
+      // not this portal server (the backend trusts forwarded headers from localhost only).
+      const clientIp = request.headers.get("x-real-ip");
+      const response = await upstream(path, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(clientIp && /^[0-9a-fA-F:.]{3,45}$/.test(clientIp)
+            ? { "X-Forwarded-For": clientIp }
+            : {}),
+        },
+        body: JSON.stringify(forwarded),
+      });
+      return new NextResponse(
+        response.status === 204 ? null : await response.text(),
+        {
+          status: response.status,
+          headers: { ...noStore, "Content-Type": "application/json" },
+        },
+      );
+    }
     if (path === "auth/login" && request.method === "POST") {
       key();
       if (Number(request.headers.get("content-length") ?? 0) > 10000)

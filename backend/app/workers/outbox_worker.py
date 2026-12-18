@@ -21,6 +21,7 @@ from app.core.logging import configure_logging, get_logger
 from app.db.engine import create_engine, wait_for_db
 from app.db.session import create_sessionmaker
 from app.email_dispatch import dispatch_emails
+from app.modules.auth.repository import AdminPasswordResetRepository
 from app.modules.customers.repository import PendingSignupRepository
 from app.modules.rate_limit.repository import RateLimitRepository
 
@@ -34,8 +35,17 @@ async def housekeeping(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
             purged = await RateLimitRepository(session).purge_expired(now)
             # Unverified sign-ups whose code expired over a day ago.
             signups = await PendingSignupRepository(session).purge_expired(now - timedelta(days=1))
+            # Admin password reset links that expired over a day ago.
+            resets = await AdminPasswordResetRepository(session).purge_expired(
+                now - timedelta(days=1)
+            )
             await session.commit()
-        log.info("housekeeping.done", rate_limit_rows_purged=purged, pending_signups_purged=signups)
+        log.info(
+            "housekeeping.done",
+            rate_limit_rows_purged=purged,
+            pending_signups_purged=signups,
+            admin_resets_purged=resets,
+        )
     except Exception as exc:  # keep the worker alive; try again next interval
         log.warning("housekeeping.failed", error=type(exc).__name__)
 

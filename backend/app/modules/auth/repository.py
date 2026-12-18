@@ -1,12 +1,12 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
-from app.modules.auth.models import Admin, AuthSession
+from app.modules.auth.models import Admin, AdminPasswordReset, AuthSession
 from app.modules.customers.access import has_access_clause
 from app.modules.customers.models import Customer
 
@@ -91,9 +91,53 @@ class AuthSessionRepository:
             .values(revoked_at=now)
         )
 
+    async def revoke_all_for_admin(
+        self, admin_id: uuid.UUID, now: datetime, *, keep_family_id: uuid.UUID | None = None
+    ) -> None:
+        """Signs the admin out everywhere, except the session family keep_family_id (the
+        device that just changed the password)."""
+        stmt = update(AuthSession).where(
+            AuthSession.admin_id == admin_id, AuthSession.revoked_at.is_(None)
+        )
+        if keep_family_id is not None:
+            stmt = stmt.where(AuthSession.family_id != keep_family_id)
+        await self.session.execute(stmt.values(revoked_at=now))
+
     async def revoke_all_for_customer(self, customer_id: uuid.UUID, now: datetime) -> None:
         await self.session.execute(
             update(AuthSession)
             .where(AuthSession.customer_id == customer_id, AuthSession.revoked_at.is_(None))
             .values(revoked_at=now)
         )
+
+
+class AdminPasswordResetRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, reset: AdminPasswordReset) -> None:
+        self.session.add(reset)
+        await self.session.flush()
+
+    async def get_by_token_hash_for_update(self, token_hash: str) -> AdminPasswordReset | None:
+        """Row-locked, so the same link used twice at once changes the password only once."""
+        stmt = (
+            select(AdminPasswordReset)
+            .where(AdminPasswordReset.token_hash == token_hash)
+            .with_for_update()
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def close_open_for_admin(self, admin_id: uuid.UUID, now: datetime) -> None:
+        """Older links stop working: only the newest emailed link is valid."""
+        await self.session.execute(
+            update(AdminPasswordReset)
+            .where(AdminPasswordReset.admin_id == admin_id, AdminPasswordReset.used_at.is_(None))
+            .values(used_at=now)
+        )
+
+    async def purge_expired(self, before: datetime) -> int:
+        result = await self.session.execute(
+            delete(AdminPasswordReset).where(AdminPasswordReset.expires_at < before)
+        )
+        return int(getattr(result, "rowcount", 0) or 0)

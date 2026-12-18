@@ -17,6 +17,7 @@ OUTBOX_STATUSES = ("pending", "sending", "sent", "failed")
 KIND_QUOTE_INTERNAL = "quote_internal"
 KIND_QUOTE_SUPPLIER = "quote_supplier"  # no longer created (2026-10-25); old rows keep it
 KIND_SIGNUP_CODE = "signup_code"  # holds a live code: never show these rows to admins
+KIND_ADMIN_PASSWORD_RESET = "admin_password_reset"  # noqa: S105 (holds a live link: never show)
 
 
 class OutboxMessage(UUIDPrimaryKeyMixin, Base):

@@ -1296,6 +1296,94 @@ td small {
   margin-top: 28px;
   line-height: 1.8;
 }
+.login-footnote .text-link {
+  font-size: 12px;
+}
+.text-link {
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+.text-link:hover {
+  text-decoration: underline;
+}
+.password-with-link {
+  display: grid;
+  gap: 8px;
+}
+.password-with-link .text-link {
+  justify-self: end;
+}
+.auth-actions {
+  display: grid;
+  gap: 16px;
+  justify-items: center;
+  margin-top: 30px;
+}
+.auth-actions .button {
+  width: 100%;
+  min-height: 47px;
+}
+
+/* Animated success tick: a black check mark draws itself, then settles. */
+.success-tick {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 18px 0 8px;
+  animation: tick-appear 0.3s ease-out both;
+}
+.success-tick-badge {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 6px;
+  overflow: visible;
+  animation: tick-pop 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.7s both;
+}
+.success-tick-check {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: tick-draw 0.55s cubic-bezier(0.65, 0, 0.35, 1) 0.15s forwards;
+}
+.success-tick > strong {
+  font-size: 22px;
+  line-height: 1.3;
+  color: var(--ink);
+}
+.success-tick > p {
+  margin: 0;
+  max-width: 320px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.success-tick > .button,
+.login-form .success-tick > .button {
+  margin-top: 14px;
+  min-width: 190px;
+  justify-content: center;
+}
+@keyframes tick-appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes tick-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes tick-pop {
+  50% {
+    transform: scale(1.08);
+  }
+}
 .mobile-menu,
 .mobile-close,
 .nav-backdrop {

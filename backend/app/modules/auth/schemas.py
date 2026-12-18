@@ -48,6 +48,26 @@ class AdminLoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
 
 
+class AdminForgotPasswordIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class AdminForgotPasswordOut(BaseModel):
+    """Always the same answer, so the endpoint does not reveal which emails are admins."""
+
+    message: str = "If this email belongs to an admin account, a reset link has been sent to it."
+
+
+class AdminResetPasswordIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+
+class AdminChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+
 class RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=1, max_length=200)
 

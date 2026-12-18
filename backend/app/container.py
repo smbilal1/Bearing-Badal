@@ -16,9 +16,14 @@ from app.integrations.email.fake import FakeEmailSender
 from app.integrations.email.smtp import SmtpEmailSender
 from app.modules.app_config.repository import AppSettingRepository
 from app.modules.app_config.service import AppConfigService
+from app.modules.auth.admin_reset import AdminPasswordResetService, AdminResetPolicy
 from app.modules.auth.admin_service import AdminAccountService
 from app.modules.auth.passwords import PasswordHasher
-from app.modules.auth.repository import AdminRepository, AuthSessionRepository
+from app.modules.auth.repository import (
+    AdminPasswordResetRepository,
+    AdminRepository,
+    AuthSessionRepository,
+)
 from app.modules.auth.service import AuthPolicy, AuthService
 from app.modules.auth.signup import SignupPolicy, SignupService
 from app.modules.auth.tokens import TokenHasher
@@ -83,6 +88,22 @@ def build_signup_service(session: AsyncSession, settings: Settings) -> SignupSer
         tokens=TokenHasher(settings.token_hash_pepper.get_secret_value()),
         auth=build_auth_service(session, settings),
         policy=SignupPolicy.from_settings(settings),
+    )
+
+
+def build_admin_password_reset_service(
+    session: AsyncSession, settings: Settings
+) -> AdminPasswordResetService:
+    return AdminPasswordResetService(
+        uow=session,
+        admins=AdminRepository(session),
+        resets=AdminPasswordResetRepository(session),
+        sessions=AuthSessionRepository(session),
+        outbox=OutboxRepository(session),
+        limiter=build_rate_limiter(session),
+        passwords=password_hasher(),
+        tokens=TokenHasher(settings.token_hash_pepper.get_secret_value()),
+        policy=AdminResetPolicy.from_settings(settings),
     )
 
 
