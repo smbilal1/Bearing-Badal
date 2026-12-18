@@ -34,10 +34,7 @@
     "typescript": "5.9.3"
   },
   "scripts": {
-    "preview": "node scripts/preview.mjs",
-    "preview:native": "node scripts/preview.mjs --native",
     "api:types": "node scripts/generate-customer-api-types.mjs",
-    "test:preview": "node scripts/preview-smoke.mjs",
     "start": "expo start --dev-client",
     "android": "expo start --dev-client --android",
     "ios": "expo start --dev-client --ios",

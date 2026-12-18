@@ -10,13 +10,11 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { StatusBar } from "expo-status-bar";
 import { BrandLogo } from "@/components/brand-logo";
 import { Icon } from "@/components/icon";
-import { demoEnabled, useDemo } from "@/features/demo/provider";
 import { ApiError } from "@/features/auth/api";
 import { useAuth } from "@/features/auth/provider";
 import { theme } from "@/theme/tokens";
 
 export default function LoginScreen() {
-  const demo = useDemo();
   const auth = useAuth();
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -41,11 +39,7 @@ export default function LoginScreen() {
     auth.clearAccessMessage();
     setBusy(true);
     try {
-      if (demoEnabled) {
-        demo.signInWithPassword(email, password);
-      } else {
-        await auth.signIn(email, password);
-      }
+      await auth.signIn(email, password);
       setPassword("");
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === "trial_expired") {

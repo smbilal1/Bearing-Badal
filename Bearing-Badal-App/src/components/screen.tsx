@@ -1,16 +1,20 @@
-import type { PropsWithChildren } from "react";
+import type { PropsWithChildren, ReactElement } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
   View,
+  type RefreshControlProps,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { theme } from "@/theme/tokens";
 
-export function Screen({ children }: PropsWithChildren) {
+export function Screen({
+  children,
+  refreshControl,
+}: PropsWithChildren<{ refreshControl?: ReactElement<RefreshControlProps> }>) {
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <KeyboardAvoidingView
@@ -21,10 +25,9 @@ export function Screen({ children }: PropsWithChildren) {
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
+          refreshControl={refreshControl}
         >
-          <View style={styles.column}>
-            {children}
-          </View>
+          <View style={styles.column}>{children}</View>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

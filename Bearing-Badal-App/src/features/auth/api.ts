@@ -16,7 +16,31 @@ import type {
 const API_ORIGIN = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "");
 const TOKEN_KEY = "bearing-badal.customer-session.v1";
 const REFRESH_WINDOW_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 type CustomerPath = keyof paths & string;
+
+export type SessionInvalidationReason =
+  | "invalid_session"
+  | "account_disabled"
+  | "trial_expired";
+
+let sessionInvalidatedHandler:
+  | ((reason: SessionInvalidationReason) => void)
+  | null = null;
+
+export function setSessionInvalidatedHandler(
+  handler: ((reason: SessionInvalidationReason) => void) | null,
+) {
+  sessionInvalidatedHandler = handler;
+}
+
+function isTerminalAuthCode(code: string): code is SessionInvalidationReason {
+  return (
+    code === "invalid_session" ||
+    code === "account_disabled" ||
+    code === "trial_expired"
+  );
+}
 
 export class ApiError extends Error {
   constructor(
@@ -49,15 +73,33 @@ async function request<T>(
   if (init.body) headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch(apiUrl(path), { ...init, headers });
-  } catch {
+    response = await fetch(apiUrl(path), {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (caught) {
+    if (__DEV__) {
+      console.warn("[api] request failed:", apiUrl(path), caught);
+    }
+    if (caught instanceof Error && caught.name === "AbortError") {
+      throw new ApiError(
+        "network_error",
+        "The request timed out. Check your connection and try again.",
+        0,
+      );
+    }
     throw new ApiError(
       "network_error",
       "Could not reach the service. Check your connection and try again.",
       0,
     );
+  } finally {
+    clearTimeout(timeout);
   }
 
   if (!response.ok) {
@@ -135,6 +177,16 @@ async function deleteSession() {
   }
 }
 
+async function invalidateSession(
+  reason: SessionInvalidationReason,
+  notify = true,
+) {
+  await deleteSession();
+  if (notify) {
+    sessionInvalidatedHandler?.(reason);
+  }
+}
+
 export async function customerLogin(
   email: string,
   password: string,
@@ -180,14 +232,11 @@ export async function customerPost<T>(
   body: unknown,
   headers?: Record<string, string>,
 ): Promise<T> {
-  const session = await validSession();
-  try {
-    return await request<T>(path as CustomerPath, { method: "POST", body: JSON.stringify(body), headers }, session.access_token);
-  } catch (error) {
-    if (!(error instanceof ApiError) || error.code !== "invalid_token") throw error;
-    const refreshed = await refreshSession(session);
-    return request<T>(path as CustomerPath, { method: "POST", body: JSON.stringify(body), headers }, refreshed.access_token);
-  }
+  return authenticatedRequest<T>(path as CustomerPath, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers,
+  });
 }
 
 export async function setCustomerPassword(
@@ -210,9 +259,15 @@ export async function setCustomerPassword(
 
 let refreshInFlight: Promise<TokenPair> | undefined;
 
-async function refreshSession(observed?: TokenPair): Promise<TokenPair> {
+async function refreshSession(
+  observed?: TokenPair,
+  notifyOnTerminal = true,
+): Promise<TokenPair> {
   const current = await readSession();
   if (!current) {
+    if (notifyOnTerminal) {
+      await invalidateSession("invalid_session", true);
+    }
     throw new ApiError("invalid_session", "Please sign in again.", 401);
   }
 
@@ -239,11 +294,8 @@ async function refreshSession(observed?: TokenPair): Promise<TokenPair> {
       await writeSession(next);
       return next;
     } catch (error) {
-      if (
-        error instanceof ApiError &&
-        (error.code === "invalid_session" || error.code === "account_disabled")
-      ) {
-        await deleteSession();
+      if (error instanceof ApiError && isTerminalAuthCode(error.code)) {
+        await invalidateSession(error.code, notifyOnTerminal);
       }
       throw error;
     } finally {
@@ -254,33 +306,40 @@ async function refreshSession(observed?: TokenPair): Promise<TokenPair> {
   return refreshInFlight;
 }
 
-async function validSession() {
+async function validSession(notifyOnTerminal = true) {
   const current = await readSession();
   if (!current) {
+    if (notifyOnTerminal) {
+      await invalidateSession("invalid_session", true);
+    }
     throw new ApiError("invalid_session", "Please sign in again.", 401);
   }
   if (Date.parse(current.access_expires_at) <= Date.now() + REFRESH_WINDOW_MS) {
-    return refreshSession(current);
+    return refreshSession(current, notifyOnTerminal);
   }
   return current;
 }
 
-async function authenticatedRequest<T>(path: CustomerPath): Promise<T> {
-  const session = await validSession();
+async function authenticatedRequest<T>(
+  path: CustomerPath,
+  init: RequestInit = {},
+  notifyOnTerminal = true,
+): Promise<T> {
+  const session = await validSession(notifyOnTerminal);
   try {
-    return await request<T>(path, {}, session.access_token);
+    return await request<T>(path, init, session.access_token);
   } catch (error) {
+    if (error instanceof ApiError && isTerminalAuthCode(error.code)) {
+      await invalidateSession(error.code, notifyOnTerminal);
+      throw error;
+    }
     if (!(error instanceof ApiError) || error.code !== "invalid_token") throw error;
-    const refreshed = await refreshSession(session);
+    const refreshed = await refreshSession(session, notifyOnTerminal);
     try {
-      return await request<T>(path, {}, refreshed.access_token);
+      return await request<T>(path, init, refreshed.access_token);
     } catch (retryError) {
-      if (
-        retryError instanceof ApiError &&
-        (retryError.code === "invalid_session" ||
-          retryError.code === "account_disabled")
-      ) {
-        await deleteSession();
+      if (retryError instanceof ApiError && isTerminalAuthCode(retryError.code)) {
+        await invalidateSession(retryError.code, notifyOnTerminal);
       }
       throw retryError;
     }
@@ -299,13 +358,14 @@ export async function restoreCustomerSession() {
   const current = await readSession();
   if (!current) return null;
   try {
-    const profile = await getCustomerProfile();
+    const profile = await authenticatedRequest<CustomerProfile>(
+      "/api/v1/customer/me",
+      {},
+      false,
+    );
     return { tokens: (await readSession()) ?? current, profile };
   } catch (error) {
-    if (
-      error instanceof ApiError &&
-      (error.code === "invalid_session" || error.code === "account_disabled")
-    ) {
+    if (error instanceof ApiError && isTerminalAuthCode(error.code)) {
       await deleteSession();
       return null;
     }
@@ -316,7 +376,11 @@ export async function restoreCustomerSession() {
 
 export async function customerLogout() {
   try {
-    await authenticatedRequest<void>("/api/v1/customer/auth/logout");
+    await authenticatedRequest<void>(
+      "/api/v1/customer/auth/logout",
+      { method: "POST" },
+      false,
+    );
   } finally {
     await deleteSession();
   }

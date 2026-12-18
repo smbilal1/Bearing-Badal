@@ -8,6 +8,7 @@ import {
   Building2,
   ChevronsUpDown,
   CircleHelp,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -20,13 +21,16 @@ import {
 import { Brand } from "./brand";
 import { useSession } from "./session";
 import { Feedback } from "./ui";
-import { prefetchPage, warmWorkspace } from "@/lib/paths";
+import { load, useQuery } from "@/lib/api";
+import { OVERVIEW_PATH, prefetchPage, warmWorkspace } from "@/lib/paths";
+import type { Overview } from "@/lib/types";
 
 const links = [
   { href: "/overview", text: "Overview", icon: LayoutDashboard },
   { href: "/quotes", text: "Quote requests", icon: BookOpen },
   { href: "/customers", text: "Customers", icon: Users },
   { href: "/catalog/bearings", text: "Bearings", icon: Package },
+  { href: "/catalog/options", text: "Stock & prices", icon: Layers },
   { href: "/catalog/brands", text: "Brands", icon: Building2 },
   { href: "/catalog/suppliers", text: "Suppliers", icon: Building2 },
   { href: "/imports", text: "Catalogue imports", icon: Upload, admin: true },
@@ -43,9 +47,27 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [user, loading, router]);
   // Once signed in, load the main screens in the background.
   const userId = user?.id;
+  const overview = useQuery<Overview>(userId ? OVERVIEW_PATH : null);
   useEffect(() => {
     if (userId) void warmWorkspace();
   }, [userId]);
+  useEffect(() => {
+    if (!userId) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") void load(OVERVIEW_PATH, true);
+    };
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(timer);
+    };
+  }, [userId]);
+  const badges: Partial<Record<string, number>> = {
+    "/quotes": overview.data?.new_requests ?? 0,
+    "/customers":
+      (overview.data?.trial ?? 0) + (overview.data?.trial_expired ?? 0),
+  };
   if (loading || !user)
     return (
       <main className="full-loading">
@@ -93,20 +115,28 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav aria-label="Main navigation">
           {links
             .filter((link) => !link.admin || user.role === "admin")
-            .map(({ href, text, icon: Icon }) => (
-              <Link
-                key={href}
-                href={href}
-                className={path === href ? "nav-link active" : "nav-link"}
-                aria-current={path === href ? "page" : undefined}
-                onMouseEnter={() => prefetchPage(href)}
-                onFocus={() => prefetchPage(href)}
-                onClick={() => setOpen(false)}
-              >
-                <Icon size={19} strokeWidth={1.7} />
-                {text}
-              </Link>
-            ))}
+            .map(({ href, text, icon: Icon }) => {
+              const badge = badges[href] ?? 0;
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  className={path === href ? "nav-link active" : "nav-link"}
+                  aria-current={path === href ? "page" : undefined}
+                  onMouseEnter={() => prefetchPage(href)}
+                  onFocus={() => prefetchPage(href)}
+                  onClick={() => setOpen(false)}
+                >
+                  <Icon size={19} strokeWidth={1.7} />
+                  {text}
+                  {badge > 0 && (
+                    <span className="nav-badge" aria-hidden="true">
+                      {badge > 99 ? "99+" : badge}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-note">
